@@ -1033,9 +1033,151 @@ impl App {
         widgets::pill(ui, label, theme::TEXT, Some(color));
     }
 
+    /// Opciones de captura, ahora en el panel principal (fuera de Ajustes).
+    fn capture_panel(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        let selecting = self.screenshot_session.is_some() || self.selector.is_some();
+        let locked = matches!(
+            self.phase,
+            Phase::Countdown { .. } | Phase::Recording { .. } | Phase::Finalizing { .. }
+        ) || selecting;
+
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Captura").size(14.0).color(theme::TEXT));
+                if locked {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("bloqueado al grabar")
+                                .size(11.0)
+                                .color(theme::AMBER),
+                        );
+                    });
+                }
+            });
+            ui.add_space(4.0);
+
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.columns(4, |columns| {
+                    // Pantalla
+                    {
+                        let ui = &mut columns[0];
+                        widgets::field_label(ui, "Pantalla");
+                        let previous_monitor = self.monitor_index;
+                        egui::ComboBox::from_id_salt("selector-pantalla")
+                            .width(ui.available_width() - 4.0)
+                            .selected_text(
+                                self.monitors
+                                    .get(self.monitor_index)
+                                    .map(MonitorInfo::label)
+                                    .unwrap_or_else(|| "Pantalla principal".to_owned()),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (index, monitor) in self.monitors.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.monitor_index,
+                                        index,
+                                        monitor.label(),
+                                    );
+                                }
+                            });
+                        if self.monitor_index != previous_monitor {
+                            *action = Some(Action::ClearRegion);
+                        }
+                    }
+
+                    // Área
+                    {
+                        let ui = &mut columns[1];
+                        widgets::field_label(ui, "Área");
+                        let mut zone = self.region.is_some()
+                            || self.screenshot_session.is_some()
+                            || self.selector.is_some();
+                        if widgets::segmented(
+                            ui,
+                            "area",
+                            &mut zone,
+                            &[(false, "Pantalla completa"), (true, "Zona")],
+                        ) {
+                            if zone {
+                                if self.region.is_none() {
+                                    *action = Some(Action::StartRegionPicker);
+                                }
+                            } else {
+                                *action = Some(Action::ClearRegion);
+                            }
+                        }
+                        if zone {
+                            ui.add_space(4.0);
+                            match self.region {
+                                Some(region) => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} × {} en ({}, {})",
+                                            region.width, region.height, region.x, region.y
+                                        ))
+                                        .font(FontId::monospace(10.5))
+                                        .color(theme::MUTED),
+                                    );
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new("Arrastra sobre la pantalla.")
+                                            .size(10.5)
+                                            .color(theme::DIM),
+                                    );
+                                }
+                            }
+                            ui.add_space(3.0);
+                            if widgets::ghost_button(ui, "Elegir zona…", true).clicked() {
+                                *action = Some(Action::StartRegionPicker);
+                            }
+                        }
+                    }
+
+                    // Fotogramas por segundo
+                    {
+                        let ui = &mut columns[2];
+                        widgets::field_label(ui, "Fotogramas por segundo");
+                        let mut fps = self.fps;
+                        if widgets::segmented(
+                            ui,
+                            "fps",
+                            &mut fps,
+                            &[(30u32, "30 fps"), (60u32, "60 fps")],
+                        ) {
+                            self.fps = fps;
+                            self.save_config();
+                        }
+                    }
+
+                    // Calidad
+                    {
+                        let ui = &mut columns[3];
+                        widgets::field_label(ui, "Calidad");
+                        let mut quality = self.quality;
+                        let options = Quality::ALL.map(|q| (q, q.label()));
+                        if widgets::segmented(ui, "calidad", &mut quality, &options) {
+                            self.quality = quality;
+                            self.save_config();
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "≈ {:.0} Mbps · MP4 H.264",
+                                self.effective_bitrate() as f64 / 1_000_000.0
+                            ))
+                            .size(10.5)
+                            .color(theme::DIM),
+                        );
+                    }
+                });
+            });
+        });
+    }
+
     fn preview(&self, ui: &mut egui::Ui) {
         let width = ui.available_width();
-        let max_height = (ui.available_height() - 170.0).max(220.0);
+        let max_height = (ui.available_height() - 320.0).max(180.0);
         let height = (width * 9.0 / 16.0).clamp(220.0, max_height);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
@@ -1265,7 +1407,7 @@ impl App {
         });
     }
 
-    fn settings_window(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    fn settings_window(&mut self, ui: &mut egui::Ui) {
         let selecting = self.screenshot_session.is_some() || self.selector.is_some();
         let locked = matches!(
             self.phase,
@@ -1310,111 +1452,6 @@ impl App {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                  if self.settings_tab == SettingsTab::General {
-                    card(ui, |ui| {
-                        widgets::section_title(ui, "Captura");
-                        ui.add_space(6.0);
-                        widgets::field_label(ui, "Pantalla");
-                        let previous_monitor = self.monitor_index;
-                        egui::ComboBox::from_id_salt("selector-pantalla")
-                            .width(ui.available_width() - 6.0)
-                            .selected_text(
-                                self.monitors
-                                    .get(self.monitor_index)
-                                    .map(MonitorInfo::label)
-                                    .unwrap_or_else(|| "Pantalla principal".to_owned()),
-                            )
-                            .show_ui(ui, |ui| {
-                                for (index, monitor) in self.monitors.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.monitor_index,
-                                        index,
-                                        monitor.label(),
-                                    );
-                                }
-                            });
-                        if self.monitor_index != previous_monitor {
-                            *action = Some(Action::ClearRegion);
-                        }
-                        ui.add_space(12.0);
-
-                        widgets::field_label(ui, "Área");
-                        let mut zone = self.region.is_some()
-                            || self.screenshot_session.is_some()
-                            || self.selector.is_some();
-                        if widgets::segmented(
-                            ui,
-                            "area",
-                            &mut zone,
-                            &[(false, "Pantalla completa"), (true, "Zona")],
-                        ) {
-                            if zone {
-                                if self.region.is_none() {
-                                    *action = Some(Action::StartRegionPicker);
-                                }
-                            } else {
-                                *action = Some(Action::ClearRegion);
-                            }
-                        }
-                        if zone {
-                            ui.add_space(6.0);
-                            match self.region {
-                                Some(region) => {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} × {} en ({}, {})",
-                                            region.width, region.height, region.x, region.y
-                                        ))
-                                        .font(FontId::monospace(11.5))
-                                        .color(theme::MUTED),
-                                    );
-                                }
-                                None => {
-                                    ui.label(
-                                        RichText::new("Arrastra sobre la pantalla para elegir.")
-                                            .size(11.0)
-                                            .color(theme::DIM),
-                                    );
-                                }
-                            }
-                            ui.add_space(4.0);
-                            if widgets::ghost_button(ui, "Elegir zona…", true).clicked() {
-                                *action = Some(Action::StartRegionPicker);
-                            }
-                        }
-                        ui.add_space(12.0);
-
-                        widgets::field_label(ui, "Fotogramas por segundo");
-                        let mut fps = self.fps;
-                        if widgets::segmented(
-                            ui,
-                            "fps",
-                            &mut fps,
-                            &[(30u32, "30 fps"), (60u32, "60 fps")],
-                        ) {
-                            self.fps = fps;
-                            self.save_config();
-                        }
-                        ui.add_space(12.0);
-
-                        widgets::field_label(ui, "Calidad");
-                        let mut quality = self.quality;
-                        let options = Quality::ALL.map(|q| (q, q.label()));
-                        if widgets::segmented(ui, "calidad", &mut quality, &options) {
-                            self.quality = quality;
-                            self.save_config();
-                        }
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "≈ {:.0} Mbps a esta resolución · MP4 H.264",
-                                self.effective_bitrate() as f64 / 1_000_000.0
-                            ))
-                            .size(11.0)
-                            .color(theme::DIM),
-                        );
-                    });
-                  }
 
                   if self.settings_tab == SettingsTab::Audio {
                     card(ui, |ui| {
@@ -1828,7 +1865,7 @@ impl eframe::App for App {
                         .stroke(Stroke::new(1.0_f32, theme::LINE))
                         .inner_margin(egui::Margin::same(20.0)),
                 )
-                .show(ctx, |ui| self.settings_window(ui, &mut action));
+                .show(ctx, |ui| self.settings_window(ui));
             if !open {
                 self.settings_open = false;
             }
@@ -1847,7 +1884,9 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 self.preview(ui);
-                ui.add_space(16.0);
+                ui.add_space(12.0);
+                self.capture_panel(ui, &mut action);
+                ui.add_space(12.0);
                 self.transport(ui, &mut action);
             });
 

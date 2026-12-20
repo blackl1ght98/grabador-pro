@@ -20,6 +20,8 @@ medidor de audio en verde azulado y timecode en monoespaciada.
   Se puede cambiar desde Ajustes → Atajo.
 - Ajustes persistentes entre sesiones (`%APPDATA%\GrabadorPro\config.txt`):
   atajo, carpeta, fps, calidad y audio.
+- Las opciones de captura (pantalla, área, fps y calidad) están en el panel
+  principal; el resto de ajustes, en la ventana engranaje.
 - Secciones «Acerca de» y «Actualizaciones». El botón consulta la última
   release de GitHub, muestra la versión disponible y permite descargarla e
   instalarla: al cerrar la app se reemplaza el ejecutable y se abre sola.
