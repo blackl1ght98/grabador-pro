@@ -20,8 +20,9 @@ medidor de audio en verde azulado y timecode en monoespaciada.
   Se puede cambiar desde Ajustes → Atajo.
 - Ajustes persistentes entre sesiones (`%APPDATA%\GrabadorPro\config.txt`):
   atajo, carpeta, fps, calidad y audio.
-- Secciones «Acerca de» y «Actualizaciones» (comprueba si el código fuente es
-  más reciente que el ejecutable).
+- Secciones «Acerca de» y «Actualizaciones». El botón consulta la última
+  release de GitHub, muestra la versión disponible y permite descargarla e
+  instalarla: al cerrar la app se reemplaza el ejecutable y se abre sola.
 - Audio del sistema por loopback WASAPI (sin micrófono ni virtual cable).
 - Codificación MP4 en tiempo real con Media Foundation (H.264 + AAC),
   acelerada por hardware cuando está disponible.

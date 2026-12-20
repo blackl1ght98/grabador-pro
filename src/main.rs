@@ -7,6 +7,7 @@ mod audio;
 mod config;
 mod recorder;
 mod theme;
+mod updater;
 mod widgets;
 
 use std::{path::PathBuf, time::Duration};
@@ -18,6 +19,30 @@ fn main() -> eframe::Result {
 
     if args.iter().any(|a| a == "--selftest") {
         selftest();
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--check-updates") {
+        match updater::check_latest() {
+            Ok(Some(release)) => println!(
+                "ACTUALIZACIÓN DISPONIBLE: {} ({}) -> {}",
+                release.version, release.tag, release.exe_url
+            ),
+            Ok(None) => println!("Sin actualizaciones: ya tienes la última versión publicada."),
+            Err(error) => println!("ERROR: {error}"),
+        }
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--install-update-test") {
+        match updater::check_latest() {
+            Ok(Some(release)) => match updater::download_and_schedule(&release) {
+                Ok(script) => println!("ACTUALIZADOR_PREPARADO={}", script.display()),
+                Err(error) => println!("ERROR: {error}"),
+            },
+            Ok(None) => println!("Sin actualizaciones que instalar."),
+            Err(error) => println!("ERROR: {error}"),
+        }
         return Ok(());
     }
 

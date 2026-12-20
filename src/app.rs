@@ -26,7 +26,9 @@ use windows_sys::Win32::{
 use crate::{
     config::{Config, Shortcut},
     recorder::{Recorder, RecorderConfig, Region, Shared},
-    theme, widgets,
+    theme,
+    updater::{self, Release},
+    widgets,
 };
 
 const COUNTDOWN: Duration = Duration::from_secs(3);
@@ -64,6 +66,7 @@ pub struct App {
     hotkey_rx: Option<std::sync::mpsc::Receiver<GlobalHotKeyEvent>>,
     hotkey_status: String,
     update_state: UpdateState,
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
     /// HUD flotante de grabación (viewport diferido).
     hud: Option<HudState>,
     /// La ventana se minimizó al empezar la grabación de una zona y hay que
@@ -213,9 +216,17 @@ enum Action {
 
 enum UpdateState {
     Idle,
+    Checking,
     UpToDate,
-    Available,
+    Available(Release),
+    Downloading,
+    Scheduled,
     Error(String),
+}
+
+enum UpdateEvent {
+    Checked(Result<Option<Release>, String>),
+    Installed(Result<(), String>),
 }
 
 impl App {
@@ -252,6 +263,7 @@ impl App {
             hotkey_rx,
             hotkey_status: String::new(),
             update_state: UpdateState::Idle,
+            update_rx: None,
             hud: None,
             minimized_while_recording: false,
             settings_open: false,
@@ -295,60 +307,61 @@ impl App {
         }
     }
 
-    /// Comprueba si el código fuente es más reciente que este ejecutable.
+    /// Consulta GitHub en segundo plano y publica el resultado por un canal.
     fn check_updates(&mut self) {
-        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let manifest = project.join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            self.update_state =
-                UpdateState::Error("No se encontró el código fuente del proyecto".to_owned());
+        if matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Downloading
+        ) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.update_rx = Some(receiver);
+        std::thread::spawn(move || {
+            let _ = sender.send(UpdateEvent::Checked(updater::check_latest()));
+        });
+    }
+
+    /// Descarga la versión nueva y programa el reemplazo al cerrar la app.
+    fn install_update(&mut self, release: Release) {
+        self.update_state = UpdateState::Downloading;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.update_rx = Some(receiver);
+        std::thread::spawn(move || {
+            let result = updater::download_and_schedule(&release).map(|_| ());
+            let _ = sender.send(UpdateEvent::Installed(result));
+        });
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.update_rx else {
             return;
         };
-
-        let mut section = String::new();
-        let mut source_version = None;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                section = line.to_owned();
-                continue;
-            }
-            if section == "[package]"
-                && let Some(rest) = line.strip_prefix("version")
-                && let Some(value) = rest.trim_start().strip_prefix('=')
-            {
-                source_version = Some(value.trim().trim_matches('"').to_owned());
-            }
-        }
-
-        let exe_time = std::env::current_exe()
-            .and_then(|exe| exe.metadata())
-            .and_then(|meta| meta.modified())
-            .ok();
-        let mut newest_source = std::fs::metadata(&manifest).and_then(|m| m.modified()).ok();
-        if let Ok(entries) = std::fs::read_dir(project.join("src")) {
-            for entry in entries.flatten() {
-                if entry.path().extension().is_some_and(|ext| ext == "rs")
-                    && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
-                {
-                    newest_source = Some(newest_source.map_or(modified, |old| old.max(modified)));
+        if let Ok(event) = rx.try_recv() {
+            self.update_rx = None;
+            match event {
+                UpdateEvent::Checked(Ok(Some(release))) => {
+                    self.update_state = UpdateState::Available(release);
+                }
+                UpdateEvent::Checked(Ok(None)) => {
+                    self.update_state = UpdateState::UpToDate;
+                }
+                UpdateEvent::Checked(Err(message)) => {
+                    self.update_state = UpdateState::Error(message);
+                }
+                UpdateEvent::Installed(Ok(())) => {
+                    self.update_state = UpdateState::Scheduled;
+                    // El script instaló el exe nuevo al cerrar: salimos para
+                    // que pueda reemplazarlo y volver a abrirlo.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                UpdateEvent::Installed(Err(message)) => {
+                    self.update_state = UpdateState::Error(message);
                 }
             }
+            ctx.request_repaint();
         }
-
-        let version_changed = source_version
-            .as_deref()
-            .is_some_and(|version| version != env!("CARGO_PKG_VERSION"));
-        let source_newer = match (exe_time, newest_source) {
-            (Some(exe), Some(source)) => source > exe,
-            _ => false,
-        };
-
-        self.update_state = if version_changed || source_newer {
-            UpdateState::Available
-        } else {
-            UpdateState::UpToDate
-        };
     }
 
     fn next_filename(&self) -> String {
@@ -574,6 +587,7 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        self.poll_updates(ctx);
         let mut begin = false;
         let mut auto_stop = false;
         let mut outcome: Option<anyhow::Result<(PathBuf, Option<String>)>> = None;
@@ -1553,37 +1567,77 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "Versión {}",
-                                    env!("CARGO_PKG_VERSION")
-                                ))
-                                .size(11.5)
-                                .color(theme::MUTED),
+                                RichText::new(format!("Versión instalada: {}", env!("CARGO_PKG_VERSION")))
+                                    .size(11.5)
+                                    .color(theme::MUTED),
                             );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::ghost_button(ui, "Buscar actualizaciones", true)
-                                    .clicked()
-                                {
-                                    self.check_updates();
-                                }
-                            });
+                            ui.add_space(6.0);
+                            let busy = matches!(
+                                self.update_state,
+                                UpdateState::Checking | UpdateState::Downloading
+                            );
+                            if widgets::accent_button(ui, "Buscar actualizaciones", !busy).clicked() {
+                                self.check_updates();
+                            }
+                            ui.add_space(8.0);
                         });
                         match &self.update_state {
                             UpdateState::Idle => {}
+                            UpdateState::Checking => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("Comprobando GitHub…")
+                                            .size(11.0)
+                                            .color(theme::MUTED),
+                                    );
+                                });
+                            }
                             UpdateState::UpToDate => {
                                 ui.label(
-                                    RichText::new("Estás usando la última versión del código.")
+                                    RichText::new("Estás usando la última versión publicada.")
                                         .size(11.0)
                                         .color(theme::TEAL),
                                 );
                             }
-                            UpdateState::Available => {
+                            UpdateState::Available(release) => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Versión {} disponible ({})",
+                                        release.version, release.tag
+                                    ))
+                                    .size(11.5)
+                                    .color(theme::AMBER),
+                                );
+                                ui.add_space(6.0);
+                                if widgets::accent_button(ui, "Descargar e instalar", true).clicked()
+                                {
+                                    self.install_update(release.clone());
+                                }
+                                ui.add_space(3.0);
                                 ui.label(
                                     RichText::new(
-                                        "Hay cambios nuevos en el código. Recompila con cargo build --release.",
+                                        "Se instalará al cerrar la app y se abrirá sola.",
                                     )
-                                    .size(11.0)
-                                    .color(theme::AMBER),
+                                    .size(10.5)
+                                    .color(theme::DIM),
+                                );
+                            }
+                            UpdateState::Downloading => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("Descargando actualización…")
+                                            .size(11.0)
+                                            .color(theme::MUTED),
+                                    );
+                                });
+                            }
+                            UpdateState::Scheduled => {
+                                ui.label(
+                                    RichText::new("Actualización preparada. Cerrando e instalando…")
+                                        .size(11.0)
+                                        .color(theme::TEAL),
                                 );
                             }
                             UpdateState::Error(message) => {
@@ -1592,6 +1646,15 @@ impl App {
                                         .size(11.0)
                                         .color(theme::REC),
                                 );
+                                if updater::error_file().is_some_and(|path| path.exists()) {
+                                    ui.label(
+                                        RichText::new(
+                                            "El actualizador dejó error-actualizacion.txt junto al ejecutable.",
+                                        )
+                                        .size(10.5)
+                                        .color(theme::AMBER),
+                                    );
+                                }
                             }
                         }
                         ui.add_space(4.0);
