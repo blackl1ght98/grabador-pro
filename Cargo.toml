@@ -1,0 +1,26 @@
+[package]
+name = "grabador-pro"
+version = "0.1.0"
+edition = "2024"
+description = "Grabador de pantalla con audio del sistema para Windows"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.46"
+eframe = "0.30"
+global-hotkey = "0.11.0"
+rfd = "0.18.0"
+wasapi = "0.28.0"
+windows-capture = "2.0.1"
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,395 @@
+//! Ajustes persistentes de la aplicación y utilidades del atajo global.
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use global_hotkey::hotkey::{Code, Modifiers};
+
+pub const DEFAULT_SHORTCUT: Shortcut = Shortcut {
+    modifiers: Modifiers::ALT,
+    code: Code::Digit3,
+};
+
+/// Combinación de teclas del atajo global.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shortcut {
+    pub modifiers: Modifiers,
+    pub code: Code,
+}
+
+impl Shortcut {
+    /// Texto legible, p. ej. «Ctrl+Shift+R».
+    pub fn label(self) -> String {
+        let mut parts = Vec::new();
+        if self.modifiers.contains(Modifiers::CONTROL) {
+            parts.push("Ctrl".to_owned());
+        }
+        if self.modifiers.contains(Modifiers::ALT) {
+            parts.push("Alt".to_owned());
+        }
+        if self.modifiers.contains(Modifiers::SHIFT) {
+            parts.push("Shift".to_owned());
+        }
+        if self.modifiers.contains(Modifiers::META) {
+            parts.push("Win".to_owned());
+        }
+        parts.push(key_name(self.code).to_owned());
+        parts.join("+")
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut modifiers = Modifiers::empty();
+        let mut code = None;
+        for part in text.split('+') {
+            match part.trim().to_lowercase().as_str() {
+                "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
+                "alt" => modifiers |= Modifiers::ALT,
+                "shift" => modifiers |= Modifiers::SHIFT,
+                "win" | "super" | "meta" => modifiers |= Modifiers::META,
+                other => code = code_from_name(other),
+            }
+        }
+        Some(Self {
+            modifiers,
+            code: code?,
+        })
+    }
+
+    /// Construye el atajo a partir de una pulsación de tecla de egui.
+    /// Exige al menos un modificador para no secuestrar teclas sueltas.
+    pub fn from_egui(key: egui::Key, modifiers: egui::Modifiers) -> Option<Self> {
+        let mut mods = Modifiers::empty();
+        if modifiers.ctrl {
+            mods |= Modifiers::CONTROL;
+        }
+        if modifiers.alt {
+            mods |= Modifiers::ALT;
+        }
+        if modifiers.shift {
+            mods |= Modifiers::SHIFT;
+        }
+        if mods.is_empty() {
+            return None;
+        }
+        Some(Self {
+            modifiers: mods,
+            code: code_from_egui(key)?,
+        })
+    }
+}
+
+impl Default for Shortcut {
+    fn default() -> Self {
+        DEFAULT_SHORTCUT
+    }
+}
+
+fn key_name(code: Code) -> &'static str {
+    match code {
+        Code::Digit0 => "0",
+        Code::Digit1 => "1",
+        Code::Digit2 => "2",
+        Code::Digit3 => "3",
+        Code::Digit4 => "4",
+        Code::Digit5 => "5",
+        Code::Digit6 => "6",
+        Code::Digit7 => "7",
+        Code::Digit8 => "8",
+        Code::Digit9 => "9",
+        Code::KeyA => "A",
+        Code::KeyB => "B",
+        Code::KeyC => "C",
+        Code::KeyD => "D",
+        Code::KeyE => "E",
+        Code::KeyF => "F",
+        Code::KeyG => "G",
+        Code::KeyH => "H",
+        Code::KeyI => "I",
+        Code::KeyJ => "J",
+        Code::KeyK => "K",
+        Code::KeyL => "L",
+        Code::KeyM => "M",
+        Code::KeyN => "N",
+        Code::KeyO => "O",
+        Code::KeyP => "P",
+        Code::KeyQ => "Q",
+        Code::KeyR => "R",
+        Code::KeyS => "S",
+        Code::KeyT => "T",
+        Code::KeyU => "U",
+        Code::KeyV => "V",
+        Code::KeyW => "W",
+        Code::KeyX => "X",
+        Code::KeyY => "Y",
+        Code::KeyZ => "Z",
+        Code::F1 => "F1",
+        Code::F2 => "F2",
+        Code::F3 => "F3",
+        Code::F4 => "F4",
+        Code::F5 => "F5",
+        Code::F6 => "F6",
+        Code::F7 => "F7",
+        Code::F8 => "F8",
+        Code::F9 => "F9",
+        Code::F10 => "F10",
+        Code::F11 => "F11",
+        Code::F12 => "F12",
+        Code::Space => "Espacio",
+        Code::Enter => "Intro",
+        Code::ArrowLeft => "Izquierda",
+        Code::ArrowRight => "Derecha",
+        Code::ArrowUp => "Arriba",
+        Code::ArrowDown => "Abajo",
+        _ => "?",
+    }
+}
+
+fn code_from_name(name: &str) -> Option<Code> {
+    let upper = name.to_uppercase();
+    let code = match upper.as_str() {
+        "0" => Code::Digit0,
+        "1" => Code::Digit1,
+        "2" => Code::Digit2,
+        "3" => Code::Digit3,
+        "4" => Code::Digit4,
+        "5" => Code::Digit5,
+        "6" => Code::Digit6,
+        "7" => Code::Digit7,
+        "8" => Code::Digit8,
+        "9" => Code::Digit9,
+        "A" => Code::KeyA,
+        "B" => Code::KeyB,
+        "C" => Code::KeyC,
+        "D" => Code::KeyD,
+        "E" => Code::KeyE,
+        "F" => Code::KeyF,
+        "G" => Code::KeyG,
+        "H" => Code::KeyH,
+        "I" => Code::KeyI,
+        "J" => Code::KeyJ,
+        "K" => Code::KeyK,
+        "L" => Code::KeyL,
+        "M" => Code::KeyM,
+        "N" => Code::KeyN,
+        "O" => Code::KeyO,
+        "P" => Code::KeyP,
+        "Q" => Code::KeyQ,
+        "R" => Code::KeyR,
+        "S" => Code::KeyS,
+        "T" => Code::KeyT,
+        "U" => Code::KeyU,
+        "V" => Code::KeyV,
+        "W" => Code::KeyW,
+        "X" => Code::KeyX,
+        "Y" => Code::KeyY,
+        "Z" => Code::KeyZ,
+        "F1" => Code::F1,
+        "F2" => Code::F2,
+        "F3" => Code::F3,
+        "F4" => Code::F4,
+        "F5" => Code::F5,
+        "F6" => Code::F6,
+        "F7" => Code::F7,
+        "F8" => Code::F8,
+        "F9" => Code::F9,
+        "F10" => Code::F10,
+        "F11" => Code::F11,
+        "F12" => Code::F12,
+        "ESPACIO" | "SPACE" => Code::Space,
+        "INTRO" | "ENTER" => Code::Enter,
+        "IZQUIERDA" | "LEFT" => Code::ArrowLeft,
+        "DERECHA" | "RIGHT" => Code::ArrowRight,
+        "ARRIBA" | "UP" => Code::ArrowUp,
+        "ABAJO" | "DOWN" => Code::ArrowDown,
+        _ => return None,
+    };
+    Some(code)
+}
+
+fn code_from_egui(key: egui::Key) -> Option<Code> {
+    use egui::Key;
+    let code = match key {
+        Key::Num0 => Code::Digit0,
+        Key::Num1 => Code::Digit1,
+        Key::Num2 => Code::Digit2,
+        Key::Num3 => Code::Digit3,
+        Key::Num4 => Code::Digit4,
+        Key::Num5 => Code::Digit5,
+        Key::Num6 => Code::Digit6,
+        Key::Num7 => Code::Digit7,
+        Key::Num8 => Code::Digit8,
+        Key::Num9 => Code::Digit9,
+        Key::A => Code::KeyA,
+        Key::B => Code::KeyB,
+        Key::C => Code::KeyC,
+        Key::D => Code::KeyD,
+        Key::E => Code::KeyE,
+        Key::F => Code::KeyF,
+        Key::G => Code::KeyG,
+        Key::H => Code::KeyH,
+        Key::I => Code::KeyI,
+        Key::J => Code::KeyJ,
+        Key::K => Code::KeyK,
+        Key::L => Code::KeyL,
+        Key::M => Code::KeyM,
+        Key::N => Code::KeyN,
+        Key::O => Code::KeyO,
+        Key::P => Code::KeyP,
+        Key::Q => Code::KeyQ,
+        Key::R => Code::KeyR,
+        Key::S => Code::KeyS,
+        Key::T => Code::KeyT,
+        Key::U => Code::KeyU,
+        Key::V => Code::KeyV,
+        Key::W => Code::KeyW,
+        Key::X => Code::KeyX,
+        Key::Y => Code::KeyY,
+        Key::Z => Code::KeyZ,
+        Key::F1 => Code::F1,
+        Key::F2 => Code::F2,
+        Key::F3 => Code::F3,
+        Key::F4 => Code::F4,
+        Key::F5 => Code::F5,
+        Key::F6 => Code::F6,
+        Key::F7 => Code::F7,
+        Key::F8 => Code::F8,
+        Key::F9 => Code::F9,
+        Key::F10 => Code::F10,
+        Key::F11 => Code::F11,
+        Key::F12 => Code::F12,
+        Key::Space => Code::Space,
+        Key::Enter => Code::Enter,
+        Key::ArrowLeft => Code::ArrowLeft,
+        Key::ArrowRight => Code::ArrowRight,
+        Key::ArrowUp => Code::ArrowUp,
+        Key::ArrowDown => Code::ArrowDown,
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Ajustes que se conservan entre sesiones.
+#[derive(Clone)]
+pub struct Config {
+    pub shortcut: Shortcut,
+    pub output_dir: Option<PathBuf>,
+    pub fps: u32,
+    pub quality: String,
+    pub capture_audio: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            shortcut: DEFAULT_SHORTCUT,
+            output_dir: None,
+            fps: 60,
+            quality: "equilibrada".to_owned(),
+            capture_audio: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Self {
+        config_path()
+            .and_then(|path| Self::load_from(&path).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Some(path) = config_path() {
+            let _ = self.save_to(&path);
+        }
+    }
+
+    fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        let mut config = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "atajo" => {
+                    if let Some(shortcut) = Shortcut::parse(value) {
+                        config.shortcut = shortcut;
+                    }
+                }
+                "carpeta" => config.output_dir = Some(PathBuf::from(value)),
+                "fps" => config.fps = value.parse().unwrap_or(config.fps),
+                "calidad" => config.quality = value.to_owned(),
+                "audio" => config.capture_audio = value == "1",
+                _ => {}
+            }
+        }
+        Ok(config)
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut text = String::new();
+        text.push_str(&format!("atajo={}\n", self.shortcut.label()));
+        if let Some(folder) = &self.output_dir {
+            text.push_str(&format!("carpeta={}\n", folder.display()));
+        }
+        text.push_str(&format!("fps={}\n", self.fps));
+        text.push_str(&format!("calidad={}\n", self.quality));
+        text.push_str(&format!("audio={}\n", u8::from(self.capture_audio)));
+        std::fs::write(path, text)
+    }
+}
+
+fn config_path() -> Option<PathBuf> {
+    // Modo portable: con un archivo `portable.txt` junto al ejecutable, la
+    // configuración se guarda ahí en vez de en %APPDATA%.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && dir.join("portable.txt").exists()
+    {
+        return Some(dir.join("config.txt"));
+    }
+    std::env::var("APPDATA").ok().map(|appdata| {
+        PathBuf::from(appdata)
+            .join("GrabadorPro")
+            .join("config.txt")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atajo_ida_y_vuelta() {
+        for label in ["Alt+3", "Ctrl+Shift+R", "Alt+F5", "Shift+Ctrl+J"] {
+            let shortcut = Shortcut::parse(label).expect(label);
+            let round_trip = Shortcut::parse(&shortcut.label()).expect("etiqueta");
+            assert_eq!(shortcut, round_trip, "{label}");
+        }
+    }
+
+    #[test]
+    fn configuracion_ida_y_vuelta() {
+        let dir = std::env::temp_dir().join(format!("grabador-config-test-{}", std::process::id()));
+        let path = dir.join("config.txt");
+        let config = Config {
+            shortcut: Shortcut::parse("Ctrl+Alt+R").unwrap(),
+            output_dir: Some(PathBuf::from(r"C:\Users\Guillermo\Videos")),
+            fps: 30,
+            quality: "alta".to_owned(),
+            capture_audio: false,
+        };
+        config.save_to(&path).unwrap();
+        let loaded = Config::load_from(&path).unwrap();
+        assert_eq!(loaded.shortcut, config.shortcut);
+        assert_eq!(loaded.fps, 30);
+        assert_eq!(loaded.quality, "alta");
+        assert!(!loaded.capture_audio);
+        assert_eq!(loaded.output_dir, config.output_dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
