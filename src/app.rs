@@ -1638,14 +1638,25 @@ impl App {
                                 );
                             }
                             UpdateState::Available(release) => {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Versión {} disponible ({})",
-                                        release.version, release.tag
-                                    ))
-                                    .size(11.5)
-                                    .color(theme::AMBER),
-                                );
+                                if release.same_version {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Hay una compilación actualizada de {} ({})",
+                                            release.version, release.tag
+                                        ))
+                                        .size(11.5)
+                                        .color(theme::AMBER),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Versión {} disponible ({})",
+                                            release.version, release.tag
+                                        ))
+                                        .size(11.5)
+                                        .color(theme::AMBER),
+                                    );
+                                }
                                 ui.add_space(6.0);
                                 if widgets::accent_button(ui, "Descargar e instalar", true).clicked()
                                 {

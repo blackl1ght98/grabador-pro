@@ -25,8 +25,8 @@ fn main() -> eframe::Result {
     if args.iter().any(|a| a == "--check-updates") {
         match updater::check_latest() {
             Ok(Some(release)) => println!(
-                "ACTUALIZACIÓN DISPONIBLE: {} ({}) -> {}",
-                release.version, release.tag, release.exe_url
+                "ACTUALIZACIÓN DISPONIBLE: {} ({}) -> {} [misma_versión={}]",
+                release.version, release.tag, release.exe_url, release.same_version
             ),
             Ok(None) => println!("Sin actualizaciones: ya tienes la última versión publicada."),
             Err(error) => println!("ERROR: {error}"),

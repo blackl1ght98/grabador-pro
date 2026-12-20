@@ -18,6 +18,8 @@ pub struct Release {
     pub tag: String,
     /// URL del ejecutable suelto dentro de la release.
     pub exe_url: String,
+    /// `true` cuando la versión es la misma pero el archivo publicado cambió.
+    pub same_version: bool,
 }
 
 /// Comprueba GitHub y devuelve `Some` solo si hay una versión más nueva.
@@ -40,11 +42,9 @@ pub fn check_latest() -> Result<Option<Release>, String> {
     if version.is_empty() {
         return Err("GitHub no devolvió una versión válida".to_owned());
     }
-    if !is_newer(&version, &current_version()) {
-        return Ok(None);
-    }
+    let version_newer = is_newer(&version, &current_version());
 
-    let exe_url = value
+    let asset = value
         .get("assets")
         .and_then(Value::as_array)
         .and_then(|assets| {
@@ -54,20 +54,37 @@ pub fn check_latest() -> Result<Option<Release>, String> {
                     .and_then(Value::as_str)
                     .is_some_and(|name| name == "grabador-pro.exe")
             })
-        })
+        });
+    let exe_url = asset
         .and_then(|asset| asset.get("browser_download_url"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
 
     if exe_url.is_empty() {
-        return Err("La release nueva no incluye grabador-pro.exe".to_owned());
+        return Err("La release no incluye grabador-pro.exe".to_owned());
+    }
+
+    // Si la versión es la misma, comparamos el tamaño del archivo publicado
+    // con el instalado: detecta archivos reemplazados bajo el mismo tag.
+    let remote_size = asset
+        .and_then(|asset| asset.get("size"))
+        .and_then(Value::as_u64);
+    let local_size = std::env::current_exe()
+        .ok()
+        .and_then(|path| fs::metadata(path).ok())
+        .map(|metadata| metadata.len());
+    let same_version = !version_newer && remote_size.is_some() && remote_size != local_size;
+
+    if !version_newer && !same_version {
+        return Ok(None);
     }
 
     Ok(Some(Release {
         version,
         tag,
         exe_url,
+        same_version,
     }))
 }
 
