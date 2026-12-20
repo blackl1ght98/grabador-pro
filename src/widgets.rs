@@ -50,6 +50,15 @@ pub fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.add_space(1.0);
 }
 
+/// Línea divisoria de 1 píxel.
+pub fn hairline(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [rect.left_center(), rect.right_center()],
+        Stroke::new(1.0_f32, theme::LINE),
+    );
+}
+
 /// Control segmentado; devuelve `true` si la selección cambió.
 pub fn segmented<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
@@ -270,6 +279,37 @@ pub fn accent_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Res
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, text_color);
     resp
+}
+
+/// Botón de engranaje para abrir los ajustes.
+pub fn gear_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let center = rect.center();
+    let color = if active {
+        theme::TEAL
+    } else {
+        lerp_color(theme::MUTED, theme::TEXT, hover)
+    };
+    let painter = ui.painter();
+    painter.circle_filled(
+        center,
+        15.0,
+        theme::CARD_HOVER.gamma_multiply(0.25 + 0.75 * hover),
+    );
+    for i in 0..8 {
+        let angle = i as f32 * std::f32::consts::TAU / 8.0;
+        let dir = egui::vec2(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center + dir * 5.6, center + dir * 9.2],
+            Stroke::new(2.6_f32, color),
+        );
+    }
+    painter.circle_stroke(center, 6.0, Stroke::new(2.0_f32, color));
+    painter.circle_filled(center, 2.0, color);
+    response
 }
 
 /// Medidor de nivel de audio con barras y escala de color.

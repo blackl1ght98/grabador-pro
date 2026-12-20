@@ -69,6 +69,17 @@ pub struct App {
     /// La ventana se minimizó al empezar la grabación de una zona y hay que
     /// restaurarla al terminar.
     minimized_while_recording: bool,
+    settings_open: bool,
+    settings_tab: SettingsTab,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Audio,
+    Atajo,
+    AcercaDe,
+    Actualizaciones,
 }
 
 struct MonitorInfo {
@@ -197,6 +208,7 @@ enum Action {
     OpenFolder(PathBuf),
     StartRegionPicker,
     ClearRegion,
+    OpenSettings,
 }
 
 enum UpdateState {
@@ -242,6 +254,8 @@ impl App {
             update_state: UpdateState::Idle,
             hud: None,
             minimized_while_recording: false,
+            settings_open: false,
+            settings_tab: SettingsTab::General,
         };
         app.register_shortcut();
         app
@@ -554,6 +568,7 @@ impl App {
                 }
             }
             Some(Action::ClearRegion) => self.region = None,
+            Some(Action::OpenSettings) => self.settings_open = true,
             None => {}
         }
     }
@@ -969,7 +984,7 @@ impl App {
         }
     }
 
-    fn header(&self, ui: &mut egui::Ui) {
+    fn header(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
             let center = rect.center();
@@ -979,6 +994,10 @@ impl App {
             ui.label(RichText::new("Grabador").size(20.0).color(theme::TEXT));
             ui.label(RichText::new("Pro").size(20.0).color(theme::MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::gear_button(ui, self.settings_open).clicked() {
+                    *action = Some(Action::OpenSettings);
+                }
+                ui.add_space(8.0);
                 self.status_pill(ui);
             });
         });
@@ -1232,31 +1251,52 @@ impl App {
         });
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    fn settings_window(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let selecting = self.screenshot_session.is_some() || self.selector.is_some();
         let locked = matches!(
             self.phase,
             Phase::Countdown { .. } | Phase::Recording { .. } | Phase::Finalizing { .. }
         ) || selecting;
 
+        // Barra de pestañas, como en otros programas.
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Ajustes").size(14.0).color(theme::TEXT));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if locked {
-                    ui.label(
-                        RichText::new("bloqueado al grabar")
-                            .size(11.0)
-                            .color(theme::AMBER),
-                    );
+            let tabs = [
+                (SettingsTab::General, "General"),
+                (SettingsTab::Audio, "Audio"),
+                (SettingsTab::Atajo, "Atajo"),
+                (SettingsTab::AcercaDe, "Acerca de"),
+                (SettingsTab::Actualizaciones, "Actualizaciones"),
+            ];
+            for (tab, label) in tabs {
+                let selected = self.settings_tab == tab;
+                let text = RichText::new(label).size(12.5).color(if selected {
+                    theme::TEXT
+                } else {
+                    theme::MUTED
+                });
+                if ui.button(text).clicked() {
+                    self.settings_tab = tab;
                 }
-            });
+            }
         });
+        ui.add_space(4.0);
+        widgets::hairline(ui);
         ui.add_space(8.0);
+
+        if locked {
+            ui.label(
+                RichText::new("Los ajustes están bloqueados mientras se graba.")
+                    .size(11.0)
+                    .color(theme::AMBER),
+            );
+            ui.add_space(6.0);
+        }
 
         ui.add_enabled_ui(!locked, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                  if self.settings_tab == SettingsTab::General {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Captura");
                         ui.add_space(6.0);
@@ -1360,7 +1400,9 @@ impl App {
                             .color(theme::DIM),
                         );
                     });
+                  }
 
+                  if self.settings_tab == SettingsTab::Audio {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Audio");
                         ui.add_space(6.0);
@@ -1387,7 +1429,9 @@ impl App {
                         ui.add_space(10.0);
                         widgets::level_meter(ui, self.level_smooth);
                     });
+                  }
 
+                  if self.settings_tab == SettingsTab::Atajo {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Atajo");
                         ui.add_space(6.0);
@@ -1439,7 +1483,9 @@ impl App {
                             );
                         }
                     });
+                  }
 
+                  if self.settings_tab == SettingsTab::General {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Destino");
                         ui.add_space(6.0);
@@ -1466,7 +1512,9 @@ impl App {
                                 .color(theme::DIM),
                         );
                     });
+                  }
 
+                  if self.settings_tab == SettingsTab::AcercaDe {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Acerca de");
                         ui.add_space(4.0);
@@ -1497,7 +1545,9 @@ impl App {
                                 .color(theme::DIM),
                         );
                     });
+                  }
 
+                  if self.settings_tab == SettingsTab::Actualizaciones {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Actualizaciones");
                         ui.add_space(4.0);
@@ -1552,6 +1602,7 @@ impl App {
                                 .spawn();
                         }
                     });
+                  }
                 });
         });
     }
@@ -1688,7 +1739,7 @@ impl eframe::App for App {
                     .fill(theme::INK)
                     .inner_margin(egui::Margin::symmetric(26.0, 16.0)),
             )
-            .show(ctx, |ui| self.header(ui));
+            .show(ctx, |ui| self.header(ui, &mut action));
 
         egui::TopBottomPanel::bottom("pie")
             .frame(
@@ -1698,15 +1749,27 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| self.footer(ui, &mut action));
 
-        egui::SidePanel::right("ajustes")
-            .resizable(false)
-            .exact_width(348.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(20.0, 18.0)),
-            )
-            .show(ctx, |ui| self.settings(ui, &mut action));
+        if self.settings_open {
+            let mut open = true;
+            egui::Window::new("Ajustes")
+                .open(&mut open)
+                .resizable(false)
+                .default_width(480.0)
+                .default_height(560.0)
+                .min_width(420.0)
+                .min_height(420.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(theme::PANEL)
+                        .rounding(Rounding::same(14.0))
+                        .stroke(Stroke::new(1.0_f32, theme::LINE))
+                        .inner_margin(egui::Margin::same(20.0)),
+                )
+                .show(ctx, |ui| self.settings_window(ui, &mut action));
+            if !open {
+                self.settings_open = false;
+            }
+        }
 
         egui::CentralPanel::default()
             .frame(
