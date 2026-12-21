@@ -10,10 +10,17 @@ medidor de audio en verde azulado y timecode en monoespaciada.
 ## Funciones
 
 - Captura de cualquier monitor, con el cursor incluido.
-- Grabación de una zona concreta: pulsa «Zona», la app pasa a pantalla
-  completa con una imagen del escritorio y arrastras el área que quieres;
-  tras una cuenta atrás empieza a grabar sola con la ventana minimizada
-  (vuelve al guardar). `Esc` cancela.
+- Grabación de una zona concreta: pulsa «Zona» para obtener una zona inicial
+  editable con campos X/Y/ancho/alto, o «Elegir zona…» para arrastrar sobre
+  el escritorio en pantalla completa.
+- Grabación segura: se escribe en un archivo temporal y solo se renombra al
+  finalizar, para que un cierre brusco no deje un MP4 inválido.
+- Límites opcionales de duración y tamaño: la grabación se detiene sola.
+- Atajo global configurable para grabar/detener (Alt+3) y otro para guardar
+  una captura PNG instantánea (Alt+4).
+- Historial de grabaciones recientes con apertura y borrado.
+- Selección de dispositivo de salida y ganancia de audio.
+- La ventana recuerda su posición y tamaño entre sesiones.
 - HUD flotante al grabar con el tiempo transcurrido y botón de parada,
   visible para ti pero excluido de la propia grabación.
 - Atajo global Alt+3: inicia (o detiene) la grabación desde cualquier aplicación.
@@ -40,6 +47,7 @@ medidor de audio en verde azulado y timecode en monoespaciada.
 | Atajo | Acción |
 | --- | --- |
 | `Alt+3` (configurable) | Inicia la grabación al instante (o la detiene si ya graba) |
+| `Alt+4` (configurable) | Guarda una captura PNG de la pantalla |
 | `Esc` | Cancela la selección de zona |
 
 ## Requisitos
@@ -52,9 +60,9 @@ medidor de audio en verde azulado y timecode en monoespaciada.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.1.1.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.1.2.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.1.1.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.1.2.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

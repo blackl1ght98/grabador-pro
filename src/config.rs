@@ -10,6 +10,11 @@ pub const DEFAULT_SHORTCUT: Shortcut = Shortcut {
     code: Code::Digit3,
 };
 
+pub const DEFAULT_SCREENSHOT_SHORTCUT: Shortcut = Shortcut {
+    modifiers: Modifiers::ALT,
+    code: Code::Digit4,
+};
+
 /// Combinación de teclas del atajo global.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shortcut {
@@ -276,6 +281,19 @@ pub struct Config {
     pub fps: u32,
     pub quality: String,
     pub capture_audio: bool,
+    pub screenshot_shortcut: Shortcut,
+    /// Zona recordada como x,y,ancho,alto.
+    pub region: Option<[u32; 4]>,
+    /// Límites de grabación: 0 = sin límite.
+    pub max_minutes: u32,
+    pub max_megabytes: u32,
+    /// Nombre del dispositivo de salida elegido; `None` = predeterminado.
+    pub audio_device: Option<String>,
+    /// Ganancia aplicada al audio del sistema (1.0 = sin cambios).
+    pub audio_gain: f32,
+    /// Posición y tamaño recordados de la ventana.
+    pub window_pos: Option<[f32; 2]>,
+    pub window_size: Option<[f32; 2]>,
 }
 
 impl Default for Config {
@@ -286,6 +304,14 @@ impl Default for Config {
             fps: 60,
             quality: "equilibrada".to_owned(),
             capture_audio: true,
+            screenshot_shortcut: DEFAULT_SCREENSHOT_SHORTCUT,
+            region: None,
+            max_minutes: 0,
+            max_megabytes: 0,
+            audio_device: None,
+            audio_gain: 1.0,
+            window_pos: None,
+            window_size: None,
         }
     }
 }
@@ -321,6 +347,42 @@ impl Config {
                 "fps" => config.fps = value.parse().unwrap_or(config.fps),
                 "calidad" => config.quality = value.to_owned(),
                 "audio" => config.capture_audio = value == "1",
+                "atajo_captura" => {
+                    if let Some(shortcut) = Shortcut::parse(value) {
+                        config.screenshot_shortcut = shortcut;
+                    }
+                }
+                "zona" => {
+                    let parts: Vec<u32> = value
+                        .split(',')
+                        .filter_map(|part| part.parse().ok())
+                        .collect();
+                    if parts.len() == 4 {
+                        config.region = Some([parts[0], parts[1], parts[2], parts[3]]);
+                    }
+                }
+                "minutos" => config.max_minutes = value.parse().unwrap_or(config.max_minutes),
+                "megabytes" => config.max_megabytes = value.parse().unwrap_or(config.max_megabytes),
+                "dispositivo_audio" => config.audio_device = Some(value.to_owned()),
+                "ganancia" => config.audio_gain = value.parse().unwrap_or(config.audio_gain),
+                "ventana_pos" => {
+                    let parts: Vec<f32> = value
+                        .split(',')
+                        .filter_map(|part| part.parse().ok())
+                        .collect();
+                    if parts.len() == 2 {
+                        config.window_pos = Some([parts[0], parts[1]]);
+                    }
+                }
+                "ventana_tam" => {
+                    let parts: Vec<f32> = value
+                        .split(',')
+                        .filter_map(|part| part.parse().ok())
+                        .collect();
+                    if parts.len() == 2 {
+                        config.window_size = Some([parts[0], parts[1]]);
+                    }
+                }
                 _ => {}
             }
         }
@@ -333,12 +395,37 @@ impl Config {
         }
         let mut text = String::new();
         text.push_str(&format!("atajo={}\n", self.shortcut.label()));
+        text.push_str(&format!(
+            "atajo_captura={}\n",
+            self.screenshot_shortcut.label()
+        ));
         if let Some(folder) = &self.output_dir {
             text.push_str(&format!("carpeta={}\n", folder.display()));
+        }
+        if let Some(region) = self.region {
+            text.push_str(&format!(
+                "zona={},{},{},{}\n",
+                region[0], region[1], region[2], region[3]
+            ));
         }
         text.push_str(&format!("fps={}\n", self.fps));
         text.push_str(&format!("calidad={}\n", self.quality));
         text.push_str(&format!("audio={}\n", u8::from(self.capture_audio)));
+        text.push_str(&format!("minutos={}\n", self.max_minutes));
+        text.push_str(&format!("megabytes={}\n", self.max_megabytes));
+        if let Some(device) = &self.audio_device {
+            text.push_str(&format!("dispositivo_audio={device}\n"));
+        }
+        text.push_str(&format!("ganancia={:.2}\n", self.audio_gain));
+        if let Some(position) = self.window_pos {
+            text.push_str(&format!(
+                "ventana_pos={:.0},{:.0}\n",
+                position[0], position[1]
+            ));
+        }
+        if let Some(size) = self.window_size {
+            text.push_str(&format!("ventana_tam={:.0},{:.0}\n", size[0], size[1]));
+        }
         std::fs::write(path, text)
     }
 }
@@ -382,6 +469,14 @@ mod tests {
             fps: 30,
             quality: "alta".to_owned(),
             capture_audio: false,
+            screenshot_shortcut: Shortcut::parse("Alt+4").unwrap(),
+            region: Some([10, 20, 640, 480]),
+            max_minutes: 5,
+            max_megabytes: 100,
+            audio_device: Some("Altavoces".to_owned()),
+            audio_gain: 1.5,
+            window_pos: Some([100.0, 200.0]),
+            window_size: Some([1180.0, 780.0]),
         };
         config.save_to(&path).unwrap();
         let loaded = Config::load_from(&path).unwrap();
@@ -390,6 +485,14 @@ mod tests {
         assert_eq!(loaded.quality, "alta");
         assert!(!loaded.capture_audio);
         assert_eq!(loaded.output_dir, config.output_dir);
+        assert_eq!(loaded.screenshot_shortcut, config.screenshot_shortcut);
+        assert_eq!(loaded.region, config.region);
+        assert_eq!(loaded.max_minutes, 5);
+        assert_eq!(loaded.max_megabytes, 100);
+        assert_eq!(loaded.audio_device, config.audio_device);
+        assert_eq!(loaded.audio_gain, 1.5);
+        assert_eq!(loaded.window_pos, config.window_pos);
+        assert_eq!(loaded.window_size, config.window_size);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

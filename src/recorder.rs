@@ -10,7 +10,7 @@
 //! el tamaño de la zona).
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -41,6 +41,19 @@ use crate::audio;
 const PREVIEW_WIDTH: usize = 420;
 /// Cada cuánto se actualiza la vista previa durante una grabación.
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Ruta temporal donde se escribe el MP4 mientras se graba.
+fn temp_output_path(final_path: &Path) -> PathBuf {
+    let stem = final_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("grabacion");
+    let extension = final_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("mp4");
+    final_path.with_file_name(format!("{stem}.grabando.{extension}"))
+}
 
 /// Zona rectangular de la pantalla, en píxeles físicos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +93,14 @@ pub struct RecorderConfig {
     /// Sesión ligera: captura una sola imagen completa de la pantalla
     /// (sin encoder ni audio) para el selector de zona.
     pub screenshot_mode: bool,
+    /// Límite de duración; `None` = sin límite.
+    pub max_duration: Option<Duration>,
+    /// Límite de tamaño del archivo en bytes; `None` = sin límite.
+    pub max_bytes: Option<u64>,
+    /// Nombre del dispositivo de salida; `None` = predeterminado.
+    pub audio_device: Option<String>,
+    /// Ganancia del audio del sistema.
+    pub audio_gain: f32,
 }
 
 /// Miniatura RGBA reducida para la vista previa de la interfaz.
@@ -104,7 +125,14 @@ pub struct Shared {
     pub screenshot: Mutex<Option<PreviewFrame>>,
     pub size: (u32, u32),
     pub region: Option<Region>,
+    /// Ruta final del video.
     pub output_path: PathBuf,
+    /// Ruta temporal mientras se graba; se renombra al finalizar.
+    pub temp_path: PathBuf,
+    pub started: Instant,
+    pub max_duration: Option<Duration>,
+    pub max_bytes: Option<u64>,
+    pub audio_gain: f32,
     pub capture_audio: bool,
     pub fps: u32,
     pub bitrate: u32,
@@ -212,7 +240,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 video,
                 audio,
                 ContainerSettingsBuilder::new(),
-                shared.output_path.clone(),
+                &shared.temp_path,
             )?;
             *shared.encoder.lock().unwrap() = Some(encoder);
         }
@@ -337,6 +365,7 @@ pub struct Recorder {
     shared: Arc<Shared>,
     capture_thread: Option<JoinHandle<()>>,
     audio_thread: Option<JoinHandle<()>>,
+    watchdog_thread: Option<JoinHandle<()>>,
 }
 
 impl Recorder {
@@ -350,6 +379,11 @@ impl Recorder {
             .height()
             .map_err(|e| anyhow!("No se pudo leer el tamaño de la pantalla: {e}"))?;
         let region = config.region.map(|region| region.clamp_to(width, height));
+        let temp_path = if config.screenshot_mode {
+            config.output_path.clone()
+        } else {
+            temp_output_path(&config.output_path)
+        };
 
         if !config.screenshot_mode
             && let Some(parent) = config.output_path.parent()
@@ -370,6 +404,11 @@ impl Recorder {
             size: (width, height),
             region,
             output_path: config.output_path.clone(),
+            temp_path,
+            started: Instant::now(),
+            max_duration: config.max_duration,
+            max_bytes: config.max_bytes,
+            audio_gain: config.audio_gain,
             capture_audio: config.capture_audio,
             fps: config.fps,
             bitrate: config.bitrate,
@@ -411,15 +450,49 @@ impl Recorder {
         };
 
         let audio_thread = if config.capture_audio && !config.screenshot_mode {
-            Some(audio::spawn(shared.clone())?)
+            Some(audio::spawn(shared.clone(), config.audio_device.clone())?)
         } else {
             None
+        };
+
+        let watchdog_thread = if config.screenshot_mode {
+            None
+        } else {
+            let shared = shared.clone();
+            Some(
+                thread::Builder::new()
+                    .name("grabador-limites".into())
+                    .spawn(move || {
+                        loop {
+                            if shared.stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let time_exceeded = shared
+                                .max_duration
+                                .is_some_and(|limit| shared.started.elapsed() >= limit);
+                            let size_exceeded = shared.max_bytes.is_some_and(|limit| {
+                                std::fs::metadata(&shared.temp_path)
+                                    .map(|metadata| metadata.len() >= limit)
+                                    .unwrap_or(false)
+                            });
+                            if time_exceeded || size_exceeded {
+                                shared.stop.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                    })
+                    .map_err(|error| {
+                        anyhow!("No se pudo iniciar el control de límites: {error}")
+                    })?,
+            )
         };
 
         Ok(Self {
             shared,
             capture_thread: Some(capture_thread),
             audio_thread,
+            watchdog_thread,
         })
     }
 
@@ -437,6 +510,9 @@ impl Recorder {
     /// una advertencia opcional.
     pub fn wait(mut self) -> Result<(PathBuf, Option<String>)> {
         self.request_stop();
+        if let Some(thread) = self.watchdog_thread.take() {
+            let _ = thread.join();
+        }
         if let Some(thread) = self.capture_thread.take() {
             let _ = thread.join();
         }
@@ -444,18 +520,35 @@ impl Recorder {
             let _ = thread.join();
         }
 
-        let warning = self.shared.error.lock().unwrap().clone();
-        let path = self.shared.output_path.clone();
+        let mut warning = self.shared.error.lock().unwrap().clone();
+        let final_path = self.shared.output_path.clone();
+        let temp_path = self.shared.temp_path.clone();
         if self.shared.screenshot_mode {
-            return Ok((path, warning));
+            return Ok((final_path, warning));
         }
 
-        let has_file = std::fs::metadata(&path)
+        // El encoder escribió en un temporal: solo lo promocionamos al nombre
+        // definitivo cuando ha terminado correctamente.
+        if std::fs::metadata(&temp_path)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false)
+        {
+            if final_path.exists() && std::fs::remove_file(&final_path).is_err() {
+                warning = Some(
+                    warning.unwrap_or_else(|| "No se pudo reemplazar el video anterior".to_owned()),
+                );
+            }
+            if let Err(error) = std::fs::rename(&temp_path, &final_path) {
+                warning = Some(format!("No se pudo guardar el video final: {error}"));
+            }
+        }
+
+        let has_file = std::fs::metadata(&final_path)
             .map(|metadata| metadata.len() > 0)
             .unwrap_or(false);
 
         match (has_file, warning) {
-            (true, warning) => Ok((path, warning)),
+            (true, warning) => Ok((final_path, warning)),
             (false, Some(err)) => Err(anyhow!(err)),
             (false, None) => Err(anyhow!("No se creó ningún archivo de video")),
         }

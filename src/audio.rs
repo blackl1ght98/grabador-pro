@@ -22,24 +22,52 @@ const BYTES_PER_FRAME: usize = CHANNELS * 2; // PCM entrelazado de 16 bits
 const CHUNK_FRAMES: usize = 480; // 10 ms
 const CHUNK_BYTES: usize = CHUNK_FRAMES * BYTES_PER_FRAME;
 
-pub fn spawn(shared: Arc<Shared>) -> Result<JoinHandle<()>> {
+pub fn spawn(shared: Arc<Shared>, device_name: Option<String>) -> Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("grabador-audio".into())
         .spawn(move || {
-            if let Err(e) = run(shared.clone()) {
+            if let Err(e) = run(shared.clone(), device_name) {
                 shared.set_error(format!("Audio del sistema: {e:#}"));
             }
         })
         .map_err(|e| anyhow!("No se pudo iniciar el hilo de audio: {e}"))
 }
 
-fn run(shared: Arc<Shared>) -> Result<()> {
+/// Nombres de los dispositivos de reproducción disponibles para loopback.
+pub fn list_render_devices() -> Vec<String> {
+    let _ = initialize_mta();
+    let Ok(enumerator) = DeviceEnumerator::new() else {
+        return Vec::new();
+    };
+    let Ok(collection) = enumerator.get_device_collection(Direction::Render) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for device in &collection {
+        if let Ok(device) = device
+            && let Ok(name) = device.get_friendlyname()
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn run(shared: Arc<Shared>, device_name: Option<String>) -> Result<()> {
     initialize_mta().ok().map_err(|e| anyhow!("COM: {e}"))?;
 
     let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("{e}"))?;
-    let device = enumerator
-        .get_default_device(Direction::Render)
-        .map_err(|e| anyhow!("no hay dispositivo de salida de audio: {e}"))?;
+    let collection = enumerator
+        .get_device_collection(Direction::Render)
+        .map_err(|e| anyhow!("{e}"))?;
+    let device = match device_name {
+        Some(name) => collection
+            .get_device_with_name(&name)
+            .map_err(|e| anyhow!("dispositivo «{name}» no disponible: {e}"))?,
+        None => enumerator
+            .get_default_device(Direction::Render)
+            .map_err(|e| anyhow!("no hay dispositivo de salida de audio: {e}"))?,
+    };
     let mut client = device.get_iaudioclient().map_err(|e| anyhow!("{e}"))?;
 
     let format = WaveFormat::new(
@@ -75,6 +103,7 @@ fn run(shared: Arc<Shared>) -> Result<()> {
     let mut queue: VecDeque<u8> = VecDeque::with_capacity(1 << 20);
     let mut sent_frames: u64 = 0;
     let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+    let mut gained = Vec::with_capacity(CHUNK_BYTES);
     let mut last_data = Instant::now();
 
     while !shared.stop.load(Ordering::Relaxed) {
@@ -100,7 +129,8 @@ fn run(shared: Arc<Shared>) -> Result<()> {
         while queue.len() >= CHUNK_BYTES {
             chunk.clear();
             chunk.extend(queue.drain(..CHUNK_BYTES));
-            push_audio(&shared, &chunk);
+            apply_gain(&chunk, &mut gained, shared.audio_gain);
+            push_audio(&shared, &gained);
             sent_frames += CHUNK_FRAMES as u64;
         }
 
@@ -124,6 +154,16 @@ fn run(shared: Arc<Shared>) -> Result<()> {
     Ok(())
 }
 
+fn apply_gain(input: &[u8], output: &mut Vec<u8>, gain: f32) {
+    output.clear();
+    output.reserve(input.len());
+    for sample in input.chunks_exact(2) {
+        let value = i16::from_le_bytes([sample[0], sample[1]]);
+        let scaled = (value as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+        output.extend_from_slice(&scaled.to_le_bytes());
+    }
+}
+
 fn push_audio(shared: &Shared, bytes: &[u8]) {
     let peak = bytes
         .chunks_exact(2)
@@ -136,6 +176,22 @@ fn push_audio(shared: &Shared, bytes: &[u8]) {
 
     if let Some(encoder) = shared.encoder.lock().unwrap().as_mut() {
         let _ = encoder.send_audio_buffer(bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ganancia_escala_muestras() {
+        let input = [0u8, 0x40, 0x00, 0x80]; // +16384, -32768
+        let mut output = Vec::new();
+        apply_gain(&input, &mut output, 0.5);
+        let a = i16::from_le_bytes([output[0], output[1]]);
+        let b = i16::from_le_bytes([output[2], output[3]]);
+        assert!((a - 8192).abs() <= 1);
+        assert_eq!(b, -16384);
     }
 }
 

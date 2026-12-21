@@ -6,6 +6,7 @@ mod app;
 mod audio;
 mod config;
 mod recorder;
+mod screenshot;
 mod theme;
 mod updater;
 mod widgets;
@@ -70,20 +71,48 @@ fn main() -> eframe::Result {
                     height: parts[3],
                 })
             });
-        headless_record(seconds, output, region);
+        let audio_device = args
+            .iter()
+            .position(|a| a == "--audio-device")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
+        let audio_gain = args
+            .iter()
+            .position(|a| a == "--gain")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1.0);
+        let max_megabytes = args
+            .iter()
+            .position(|a| a == "--max-mb")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|value| value.parse().ok());
+        headless_record(
+            seconds,
+            output,
+            region,
+            audio_device,
+            audio_gain,
+            max_megabytes,
+        );
         return Ok(());
     }
 
+    let saved = config::Config::load();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(saved.window_size.unwrap_or([1180.0, 780.0]))
+        .with_min_inner_size([1000.0, 680.0])
+        .with_title("Grabador Pro")
+        .with_icon(egui::IconData {
+            rgba: include_bytes!("../assets/icon.rgba").to_vec(),
+            width: 64,
+            height: 64,
+        });
+    if let Some(position) = saved.window_pos {
+        viewport = viewport.with_position(position);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 780.0])
-            .with_min_inner_size([1000.0, 680.0])
-            .with_title("Grabador Pro")
-            .with_icon(egui::IconData {
-                rgba: include_bytes!("../assets/icon.rgba").to_vec(),
-                width: 64,
-                height: 64,
-            }),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -114,11 +143,23 @@ fn selftest() {
         Ok(info) => println!("Audio: {info}"),
         Err(e) => println!("Audio: ERROR {e:#}"),
     }
+    let devices = audio::list_render_devices();
+    println!("Dispositivos de salida ({}):", devices.len());
+    for device in devices {
+        println!("  - {device}");
+    }
     println!("Nota: el encoder MP4 (H.264 + AAC) va integrado; no se necesita FFmpeg.");
 }
 
 /// Grabación de prueba sin interfaz, útil para verificar el pipeline.
-fn headless_record(seconds: u64, output: PathBuf, region: Option<recorder::Region>) {
+fn headless_record(
+    seconds: u64,
+    output: PathBuf,
+    region: Option<recorder::Region>,
+    audio_device: Option<String>,
+    audio_gain: f32,
+    max_megabytes: Option<u32>,
+) {
     let config = recorder::RecorderConfig {
         monitor_index: 0,
         fps: 60,
@@ -127,6 +168,12 @@ fn headless_record(seconds: u64, output: PathBuf, region: Option<recorder::Regio
         output_path: output,
         region,
         screenshot_mode: false,
+        max_duration: Some(Duration::from_secs(seconds)),
+        max_bytes: max_megabytes
+            .map(|mb| mb as u64 * 1_000_000)
+            .or(Some(500_000_000)),
+        audio_device,
+        audio_gain,
     };
     match recorder::Recorder::start(config) {
         Ok(recorder) => {

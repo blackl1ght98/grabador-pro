@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use eframe::egui::{
@@ -26,7 +26,7 @@ use windows_sys::Win32::{
 use crate::{
     config::{Config, Shortcut},
     recorder::{Recorder, RecorderConfig, Region, Shared},
-    theme,
+    screenshot, theme,
     updater::{self, Release},
     widgets,
 };
@@ -61,10 +61,25 @@ pub struct App {
     measured_fps: f32,
     shortcut: Shortcut,
     capturing_shortcut: bool,
+    screenshot_shortcut: Shortcut,
+    capturing_screenshot_shortcut: bool,
+    screenshot_hotkey: Option<HotKey>,
+    screenshot_job: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_current: Option<HotKey>,
     hotkey_rx: Option<std::sync::mpsc::Receiver<GlobalHotKeyEvent>>,
     hotkey_status: String,
+    max_minutes: u32,
+    max_megabytes: u32,
+    audio_device: Option<String>,
+    audio_devices: Vec<String>,
+    audio_gain: f32,
+    history: Vec<RecordingInfo>,
+    last_history_refresh: Instant,
+    window_geometry_saved: Instant,
+    window_pos: Option<[f32; 2]>,
+    window_size: Option<[f32; 2]>,
+    notice: Option<(String, Instant)>,
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
     /// HUD flotante de grabación (viewport diferido).
@@ -81,8 +96,15 @@ enum SettingsTab {
     General,
     Audio,
     Atajo,
+    Historial,
     AcercaDe,
     Actualizaciones,
+}
+
+struct RecordingInfo {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
 }
 
 struct MonitorInfo {
@@ -233,6 +255,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
         let config = Config::load();
+        let window_pos = config.window_pos;
+        let window_size = config.window_size;
         let (hotkey_manager, hotkey_rx) = setup_hotkey_channel(&cc.egui_ctx);
         let mut app = Self {
             monitors: enumerate_monitors(),
@@ -244,7 +268,12 @@ impl App {
                 .output_dir
                 .filter(|dir| dir.exists())
                 .unwrap_or_else(default_output_dir),
-            region: None,
+            region: config.region.map(|[x, y, width, height]| Region {
+                x,
+                y,
+                width,
+                height,
+            }),
             screenshot_session: None,
             selector: None,
             phase: Phase::Idle,
@@ -258,10 +287,27 @@ impl App {
             measured_fps: 0.0,
             shortcut: config.shortcut,
             capturing_shortcut: false,
+            screenshot_shortcut: config.screenshot_shortcut,
+            capturing_screenshot_shortcut: false,
+            screenshot_hotkey: None,
+            screenshot_job: None,
             hotkey_manager,
             hotkey_current: None,
             hotkey_rx,
             hotkey_status: String::new(),
+            max_minutes: config.max_minutes,
+            max_megabytes: config.max_megabytes,
+            audio_device: config.audio_device,
+            audio_devices: crate::audio::list_render_devices(),
+            audio_gain: config.audio_gain,
+            history: Vec::new(),
+            last_history_refresh: Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(Instant::now),
+            window_geometry_saved: Instant::now(),
+            window_pos,
+            window_size,
+            notice: None,
             update_state: UpdateState::Idle,
             update_rx: None,
             hud: None,
@@ -276,35 +322,75 @@ impl App {
     fn save_config(&self) {
         Config {
             shortcut: self.shortcut,
+            screenshot_shortcut: self.screenshot_shortcut,
             output_dir: Some(self.output_dir.clone()),
             fps: self.fps,
             quality: self.quality.label().to_lowercase(),
             capture_audio: self.capture_audio,
+            region: self
+                .region
+                .map(|region| [region.x, region.y, region.width, region.height]),
+            max_minutes: self.max_minutes,
+            max_megabytes: self.max_megabytes,
+            audio_device: self.audio_device.clone(),
+            audio_gain: self.audio_gain,
+            window_pos: self.window_pos,
+            window_size: self.window_size,
         }
         .save();
     }
 
-    /// (Re)registra el atajo global con la combinación actual.
+    /// (Re)registra ambos atajos globales con las combinaciones actuales.
     fn register_shortcut(&mut self) {
-        if let (Some(manager), Some(current)) = (&self.hotkey_manager, &self.hotkey_current) {
-            let _ = manager.unregister(current.clone());
+        if let Some(manager) = &self.hotkey_manager {
+            if let Some(current) = &self.hotkey_current {
+                let _ = manager.unregister(current.clone());
+            }
+            if let Some(current) = &self.screenshot_hotkey {
+                let _ = manager.unregister(current.clone());
+            }
         }
         self.hotkey_current = None;
+        self.screenshot_hotkey = None;
+
         let Some(manager) = &self.hotkey_manager else {
-            self.hotkey_status = "Atajo global no disponible en este sistema".to_owned();
+            self.hotkey_status = "Atajos globales no disponibles en este sistema".to_owned();
             return;
         };
+
+        let mut problems = Vec::new();
         let hotkey = HotKey::new(Some(self.shortcut.modifiers), self.shortcut.code);
         match manager.register(hotkey) {
-            Ok(()) => {
-                self.hotkey_current = Some(hotkey);
-                self.hotkey_status.clear();
-            }
-            Err(_) => {
-                self.hotkey_status =
-                    format!("{} está ocupado por otra aplicación", self.shortcut.label());
-            }
+            Ok(()) => self.hotkey_current = Some(hotkey),
+            Err(_) => problems.push(format!("{} ocupado", self.shortcut.label())),
         }
+        let screenshot = HotKey::new(
+            Some(self.screenshot_shortcut.modifiers),
+            self.screenshot_shortcut.code,
+        );
+        match manager.register(screenshot) {
+            Ok(()) => self.screenshot_hotkey = Some(screenshot),
+            Err(_) => problems.push(format!("{} ocupado", self.screenshot_shortcut.label())),
+        }
+        self.hotkey_status = if problems.is_empty() {
+            String::new()
+        } else {
+            format!("Atajos no registrados: {}", problems.join(", "))
+        };
+    }
+
+    /// Inicia una captura instantánea en segundo plano.
+    fn capture_screenshot(&mut self) {
+        if self.screenshot_job.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.screenshot_job = Some(receiver);
+        let monitor = self.monitor_index;
+        let folder = self.output_dir.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(screenshot::capture(monitor, &folder).map_err(|e| e.to_string()));
+        });
     }
 
     /// Consulta GitHub en segundo plano y publica el resultado por un canal.
@@ -392,6 +478,18 @@ impl App {
             output_path: path,
             region: self.region,
             screenshot_mode: false,
+            max_duration: if self.max_minutes > 0 {
+                Some(Duration::from_secs(self.max_minutes as u64 * 60))
+            } else {
+                None
+            },
+            max_bytes: if self.max_megabytes > 0 {
+                Some(self.max_megabytes as u64 * 1_000_000)
+            } else {
+                None
+            },
+            audio_device: self.audio_device.clone(),
+            audio_gain: self.audio_gain,
         };
         match Recorder::start(config) {
             Ok(recorder) => {
@@ -453,6 +551,10 @@ impl App {
             output_path: std::env::temp_dir().join("grabador-captura.mp4"),
             region: None,
             screenshot_mode: true,
+            max_duration: None,
+            max_bytes: None,
+            audio_device: None,
+            audio_gain: 1.0,
         };
         match Recorder::start(config) {
             Ok(session) => {
@@ -532,10 +634,26 @@ impl App {
                 || self.selector.is_some()
                 || self.screenshot_session.is_some()
                 || self.capturing_shortcut
+                || self.capturing_screenshot_shortcut
             {
                 continue;
             }
-            // Alt+3: graba al instante si está libre, detiene si ya graba.
+            if self
+                .screenshot_hotkey
+                .as_ref()
+                .is_some_and(|hotkey| hotkey.id() == event.id)
+            {
+                self.capture_screenshot();
+                continue;
+            }
+            // Alt+3 (o el atajo configurado): graba si está libre, detiene si graba.
+            let is_main = self
+                .hotkey_current
+                .as_ref()
+                .is_some_and(|hotkey| hotkey.id() == event.id);
+            if !is_main {
+                continue;
+            }
             let toggle = match &self.phase {
                 Phase::Idle | Phase::Saved { .. } | Phase::Failed { .. } => Some(true),
                 Phase::Recording { .. } => Some(false),
@@ -586,8 +704,104 @@ impl App {
         }
     }
 
+    /// Actualiza la lista de grabaciones recientes.
+    fn refresh_history(&mut self) {
+        if self.last_history_refresh.elapsed() < Duration::from_secs(2) && !self.history.is_empty()
+        {
+            return;
+        }
+        self.last_history_refresh = Instant::now();
+        let mut items = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.output_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_video = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
+                let is_recording = path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("Grabacion"));
+                if is_video
+                    && is_recording
+                    && let Ok(metadata) = entry.metadata()
+                    && let Ok(modified) = metadata.modified()
+                {
+                    items.push(RecordingInfo {
+                        path,
+                        size: metadata.len(),
+                        modified,
+                    });
+                }
+            }
+        }
+        items.sort_by(|a, b| b.modified.cmp(&a.modified));
+        items.truncate(12);
+        self.history = items;
+    }
+
+    fn poll_screenshot(&mut self) {
+        let Some(receiver) = &self.screenshot_job else {
+            return;
+        };
+        if let Ok(result) = receiver.try_recv() {
+            self.screenshot_job = None;
+            let message = match result {
+                Ok(path) => format!(
+                    "Captura guardada: {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                Err(error) => format!("No se pudo guardar la captura: {error}"),
+            };
+            self.notice = Some((message, Instant::now()));
+        }
+    }
+
+    fn save_window_geometry(&mut self, ctx: &egui::Context) {
+        if self.window_geometry_saved.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.window_geometry_saved = Instant::now();
+        let rect = ctx.input(|input| input.viewport().outer_rect);
+        let Some(rect) = rect else {
+            return;
+        };
+        let position = [rect.min.x, rect.min.y];
+        let size = [rect.width(), rect.height()];
+        let changed = self.window_pos.is_none_or(|old| {
+            (old[0] - position[0]).abs() > 1.0 || (old[1] - position[1]).abs() > 1.0
+        }) || self
+            .window_size
+            .is_none_or(|old| (old[0] - size[0]).abs() > 1.0 || (old[1] - size[1]).abs() > 1.0);
+        if changed {
+            self.window_pos = Some(position);
+            self.window_size = Some(size);
+            self.save_config();
+        }
+    }
+
+    fn notice(&self, ui: &mut egui::Ui) {
+        let Some((message, time)) = &self.notice else {
+            return;
+        };
+        if time.elapsed() > Duration::from_secs(5) {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(message.as_str())
+                    .size(11.5)
+                    .color(theme::TEAL),
+            );
+        });
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
         self.poll_updates(ctx);
+        self.poll_screenshot();
+        self.refresh_history();
+        self.save_window_geometry(ctx);
         let mut begin = false;
         let mut auto_stop = false;
         let mut outcome: Option<anyhow::Result<(PathBuf, Option<String>)>> = None;
@@ -626,7 +840,7 @@ impl App {
 
                 if self.last_size_check.elapsed() >= Duration::from_millis(500) {
                     self.last_size_check = Instant::now();
-                    self.file_size = std::fs::metadata(&shared.output_path)
+                    self.file_size = std::fs::metadata(&shared.temp_path)
                         .map(|m| m.len())
                         .unwrap_or(0);
                 }
@@ -660,12 +874,7 @@ impl App {
         if let Some(result) = outcome {
             self.hud = None;
             self.phase = match result {
-                Ok((path, warning)) => {
-                    // Tras grabar una zona, el área vuelve a pantalla completa:
-                    // el siguiente Alt+3 no debe sorprender con un recorte.
-                    self.region = None;
-                    Phase::Saved { path, warning }
-                }
+                Ok((path, warning)) => Phase::Saved { path, warning },
                 Err(e) => Phase::Failed {
                     message: format!("{e:#}"),
                 },
@@ -1033,6 +1242,24 @@ impl App {
         widgets::pill(ui, label, theme::TEXT, Some(color));
     }
 
+    /// Zona inicial (centrada) para escribir coordenadas sin arrastrar.
+    fn default_region(&self) -> Region {
+        let (screen_width, screen_height) = self
+            .monitors
+            .get(self.monitor_index)
+            .map(|monitor| (monitor.width, monitor.height))
+            .unwrap_or((1920, 1080));
+        let width = 640.min(screen_width.saturating_sub(2)) & !1;
+        let height = 480.min(screen_height.saturating_sub(2)) & !1;
+        Region {
+            x: (screen_width - width) / 2 & !1,
+            y: (screen_height - height) / 2 & !1,
+            width,
+            height,
+        }
+        .clamp_to(screen_width, screen_height)
+    }
+
     /// Opciones de captura, ahora en el panel principal (fuera de Ajustes).
     fn capture_panel(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let selecting = self.screenshot_session.is_some() || self.selector.is_some();
@@ -1100,7 +1327,8 @@ impl App {
                         ) {
                             if zone {
                                 if self.region.is_none() {
-                                    *action = Some(Action::StartRegionPicker);
+                                    self.region = Some(self.default_region());
+                                    self.save_config();
                                 }
                             } else {
                                 *action = Some(Action::ClearRegion);
@@ -1127,10 +1355,52 @@ impl App {
                                     );
                                 }
                             }
-                            ui.add_space(3.0);
-                            if widgets::ghost_button(ui, "Elegir zona…", true).clicked() {
-                                *action = Some(Action::StartRegionPicker);
+                            if let Some(mut region) = self.region {
+                                ui.add_space(3.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("X").size(10.5).color(theme::DIM));
+                                    ui.add(egui::DragValue::new(&mut region.x).speed(1));
+                                    ui.label(RichText::new("Y").size(10.5).color(theme::DIM));
+                                    ui.add(egui::DragValue::new(&mut region.y).speed(1));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("A").size(10.5).color(theme::DIM));
+                                    ui.add(
+                                        egui::DragValue::new(&mut region.width)
+                                            .speed(1)
+                                            .range(2..=u32::MAX),
+                                    );
+                                    ui.label(RichText::new("L").size(10.5).color(theme::DIM));
+                                    ui.add(
+                                        egui::DragValue::new(&mut region.height)
+                                            .speed(1)
+                                            .range(2..=u32::MAX),
+                                    );
+                                });
+                                let (screen_width, screen_height) = self
+                                    .monitors
+                                    .get(self.monitor_index)
+                                    .map(|monitor| (monitor.width, monitor.height))
+                                    .unwrap_or((1920, 1080));
+                                let clamped = region.clamp_to(screen_width, screen_height);
+                                if Some(clamped) != self.region {
+                                    self.region = Some(clamped);
+                                    self.save_config();
+                                }
                             }
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                if widgets::ghost_button(ui, "Elegir zona…", true).clicked() {
+                                    *action = Some(Action::StartRegionPicker);
+                                }
+                                if self.region.is_none()
+                                    && widgets::ghost_button(ui, "Introducir valores", true)
+                                        .clicked()
+                                {
+                                    self.region = Some(self.default_region());
+                                    self.save_config();
+                                }
+                            });
                         }
                     }
 
@@ -1420,6 +1690,7 @@ impl App {
                 (SettingsTab::General, "General"),
                 (SettingsTab::Audio, "Audio"),
                 (SettingsTab::Atajo, "Atajo"),
+                (SettingsTab::Historial, "Historial"),
                 (SettingsTab::AcercaDe, "Acerca de"),
                 (SettingsTab::Actualizaciones, "Actualizaciones"),
             ];
@@ -1453,6 +1724,26 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
 
+                  if self.settings_tab == SettingsTab::General {
+                    card(ui, |ui| {
+                        widgets::section_title(ui, "Límites de grabación");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Detener a los").size(12.0).color(theme::TEXT));
+                            ui.add(egui::DragValue::new(&mut self.max_minutes).speed(1).range(0..=600));
+                            ui.label(RichText::new("minutos · 0 = sin límite").size(11.0).color(theme::DIM));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Detener al llegar a").size(12.0).color(theme::TEXT));
+                            ui.add(egui::DragValue::new(&mut self.max_megabytes).speed(5).range(0..=100_000));
+                            ui.label(RichText::new("MB · 0 = sin límite").size(11.0).color(theme::DIM));
+                        });
+                        if ui.button("Guardar límites").clicked() {
+                            self.save_config();
+                        }
+                    });
+                  }
+
                   if self.settings_tab == SettingsTab::Audio {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Audio");
@@ -1477,6 +1768,45 @@ impl App {
                                 .size(11.5)
                                 .color(theme::DIM),
                         );
+                        ui.add_space(8.0);
+                        widgets::field_label(ui, "Dispositivo de salida");
+                        let mut selected = self
+                            .audio_device
+                            .clone()
+                            .unwrap_or_else(|| "Predeterminado".to_owned());
+                        let mut options = vec!["Predeterminado".to_owned()];
+                        options.extend(self.audio_devices.iter().cloned());
+                        egui::ComboBox::from_id_salt("dispositivo-audio")
+                            .width(ui.available_width() - 4.0)
+                            .selected_text(selected.clone())
+                            .show_ui(ui, |ui| {
+                                for option in &options {
+                                    ui.selectable_value(&mut selected, option.clone(), option);
+                                }
+                            });
+                        let new_device = if selected == "Predeterminado" {
+                            None
+                        } else {
+                            Some(selected.clone())
+                        };
+                        if new_device != self.audio_device {
+                            self.audio_device = new_device;
+                            self.save_config();
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Ganancia").size(12.0).color(theme::TEXT));
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.audio_gain, 0.0..=3.0)
+                                        .text("×")
+                                        .fixed_decimals(2),
+                                )
+                                .changed()
+                            {
+                                self.save_config();
+                            }
+                        });
                         ui.add_space(10.0);
                         widgets::level_meter(ui, self.level_smooth);
                     });
@@ -1526,7 +1856,50 @@ impl App {
                                 .size(11.0)
                                 .color(theme::DIM),
                         );
-                        if self.hotkey_current.is_none() && !self.capturing_shortcut {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Captura instantánea")
+                                    .size(13.0)
+                                    .color(theme::TEXT),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.capturing_screenshot_shortcut {
+                                    ui.label(
+                                        RichText::new("Pulsa la combinación…")
+                                            .size(11.5)
+                                            .color(theme::AMBER),
+                                    );
+                                } else {
+                                    if widgets::ghost_button(ui, "Cambiar", true).clicked() {
+                                        if let (Some(manager), Some(current)) =
+                                            (&self.hotkey_manager, &self.screenshot_hotkey)
+                                        {
+                                            let _ = manager.unregister(current.clone());
+                                        }
+                                        self.screenshot_hotkey = None;
+                                        self.capturing_screenshot_shortcut = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(self.screenshot_shortcut.label())
+                                            .font(FontId::monospace(12.0))
+                                            .color(theme::MUTED),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Guarda un PNG de la pantalla sin grabar vídeo.")
+                                .size(11.0)
+                                .color(theme::DIM),
+                        );
+                        if self.hotkey_current.is_none()
+                            && self.screenshot_hotkey.is_none()
+                            && !self.capturing_shortcut
+                            && !self.capturing_screenshot_shortcut
+                        {
                             ui.label(
                                 RichText::new(self.hotkey_status.as_str())
                                     .size(11.0)
@@ -1562,6 +1935,63 @@ impl App {
                                 .font(FontId::monospace(11.0))
                                 .color(theme::DIM),
                         );
+                    });
+                  }
+
+                  if self.settings_tab == SettingsTab::Historial {
+                    card(ui, |ui| {
+                        widgets::section_title(ui, "Grabaciones recientes");
+                        ui.add_space(6.0);
+                        if self.history.is_empty() {
+                            ui.label(
+                                RichText::new("Aún no hay grabaciones en esta carpeta.")
+                                    .size(11.5)
+                                    .color(theme::DIM),
+                            );
+                        }
+                        let mut remove_index = None;
+                        for (index, item) in self.history.iter().enumerate() {
+                            let name = item
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            let date = chrono::DateTime::<chrono::Local>::from(item.modified)
+                                .format("%d/%m %H:%M")
+                                .to_string();
+                            ui.label(
+                                RichText::new(name).font(FontId::monospace(11.0)).color(theme::TEXT),
+                            );
+                            ui.label(
+                                RichText::new(format!("{date} · {}", fmt_bytes(item.size)))
+                                    .size(10.5)
+                                    .color(theme::DIM),
+                            );
+                            ui.horizontal(|ui| {
+                                if widgets::ghost_button(ui, "Abrir", true).clicked() {
+                                    let _ = std::process::Command::new("explorer")
+                                        .arg(&item.path)
+                                        .spawn();
+                                }
+                                if widgets::ghost_button(ui, "Borrar", true).clicked() {
+                                    remove_index = Some(index);
+                                }
+                            });
+                            widgets::hairline(ui);
+                        }
+                        if let Some(index) = remove_index {
+                            let path = self.history[index].path.clone();
+                            let _ = std::fs::remove_file(path);
+                            self.last_history_refresh = Instant::now()
+                                .checked_sub(Duration::from_secs(60))
+                                .unwrap_or_else(Instant::now);
+                        }
+                        if widgets::ghost_button(ui, "Actualizar lista", true).clicked() {
+                            self.last_history_refresh = Instant::now()
+                                .checked_sub(Duration::from_secs(60))
+                                .unwrap_or_else(Instant::now);
+                        }
                     });
                   }
 
@@ -1719,6 +2149,7 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        self.notice(ui);
         match &self.phase {
             Phase::Saved { path, warning } => {
                 ui.horizontal(|ui| {
@@ -1807,8 +2238,16 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Captura de una nueva combinación de atajo.
-        if self.capturing_shortcut {
+        // Captura de nuevas combinaciones de atajos.
+        for target in [true, false] {
+            let active = if target {
+                self.capturing_shortcut
+            } else {
+                self.capturing_screenshot_shortcut
+            };
+            if !active {
+                continue;
+            }
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|event| match event {
                     egui::Event::Key {
@@ -1822,11 +2261,20 @@ impl eframe::App for App {
             });
             if let Some((key, modifiers)) = pressed {
                 if key == egui::Key::Escape {
-                    self.capturing_shortcut = false;
+                    if target {
+                        self.capturing_shortcut = false;
+                    } else {
+                        self.capturing_screenshot_shortcut = false;
+                    }
                     self.register_shortcut();
                 } else if let Some(shortcut) = Shortcut::from_egui(key, modifiers) {
-                    self.shortcut = shortcut;
-                    self.capturing_shortcut = false;
+                    if target {
+                        self.shortcut = shortcut;
+                        self.capturing_shortcut = false;
+                    } else {
+                        self.screenshot_shortcut = shortcut;
+                        self.capturing_screenshot_shortcut = false;
+                    }
                     self.register_shortcut();
                     self.save_config();
                 }
