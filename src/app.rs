@@ -1529,7 +1529,12 @@ impl App {
                         .window_target
                         .as_ref()
                         .is_some_and(|target| target.hwnd == entry.hwnd);
-                    if ui.selectable_label(chosen, &entry.title).clicked() {
+                    let label = if entry.minimized {
+                        format!("{} · {}", entry.title, i18n::t("minimizada"))
+                    } else {
+                        entry.title.clone()
+                    };
+                    if ui.selectable_label(chosen, label).clicked() {
                         clicked = Some(entry.clone());
                     }
                 }

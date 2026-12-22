@@ -38,6 +38,8 @@ use windows_capture::{
 
 use crate::{audio, diagnostics::diag};
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
+
 /// Ancho máximo de la miniatura que se muestra en la vista previa.
 const PREVIEW_WIDTH: usize = 420;
 /// Cada cuánto se actualiza la vista previa durante una grabación.
@@ -743,12 +745,19 @@ impl Recorder {
 
 /// Localiza la ventana elegida: por handle si sigue viva o por título exacto.
 fn resolve_window(target: &WindowTarget) -> Result<Window> {
-    let window = Window::from_raw_hwnd(target.hwnd as *mut std::ffi::c_void);
-    if window.is_valid() {
-        return Ok(window);
+    let mut window = Window::from_raw_hwnd(target.hwnd as *mut std::ffi::c_void);
+    if !window.is_valid() {
+        window = Window::from_name(&target.title)
+            .map_err(|_| anyhow!("La ventana «{}» ya no está abierta", target.title))?;
     }
-    Window::from_name(&target.title)
-        .map_err(|_| anyhow!("La ventana «{}» ya no está abierta", target.title))
+    // Una ventana minimizada no entrega fotogramas a WGC: se restaura.
+    unsafe {
+        let raw = window.as_raw_hwnd();
+        if IsIconic(raw as _) != 0 {
+            ShowWindow(raw as _, SW_RESTORE);
+        }
+    }
+    Ok(window)
 }
 
 fn capture_settings<T: TryInto<GraphicsCaptureItemType>>(

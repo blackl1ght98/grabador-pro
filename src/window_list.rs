@@ -7,13 +7,18 @@
 //! ridículo y las del propio proceso.
 
 use windows_capture::window::Window;
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::{
+    Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+    UI::WindowsAndMessaging::IsIconic,
+};
 
 /// Ventana capturable mostrada en el selector.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct WindowEntry {
     pub hwnd: isize,
     pub title: String,
+    /// Está minimizada: se puede elegir, pero hay que restaurarla para grabar.
+    pub minimized: bool,
 }
 
 /// Tamaño mínimo para considerar que una ventana es algo que se pueda grabar.
@@ -29,10 +34,22 @@ pub fn list() -> Vec<WindowEntry> {
             if window.process_id().is_ok_and(|pid| pid == own_pid) {
                 continue;
             }
+            // Otra instancia de la propia app tampoco es un buen destino.
+            if window
+                .process_name()
+                .is_ok_and(|name| name.eq_ignore_ascii_case("grabador-pro.exe"))
+            {
+                continue;
+            }
             let Ok(title) = window.title() else {
                 continue;
             };
-            if title.is_empty() || !is_capturable(&window) {
+            // Ventanas de la propia app (principal, HUD, bandeja…) u otra
+            // instancia: no tiene sentido grabarse a sí misma.
+            if title.is_empty() || title.starts_with("Grabador Pro") {
+                continue;
+            }
+            if !is_capturable(&window) {
                 continue;
             }
             if list.iter().any(|entry| entry.title == title) {
@@ -40,6 +57,7 @@ pub fn list() -> Vec<WindowEntry> {
             }
             list.push(WindowEntry {
                 hwnd: window.as_raw_hwnd() as isize,
+                minimized: is_minimized(&window),
                 title,
             });
         }
@@ -52,13 +70,21 @@ fn is_capturable(window: &Window) -> bool {
     if !window.is_valid() {
         return false;
     }
-    let (Ok(width), Ok(height)) = (window.width(), window.height()) else {
-        return false;
-    };
-    if width < MIN_WIDTH || height < MIN_HEIGHT {
-        return false;
+    // Una ventana minimizada suele medir 160×28 en Windows 11: el tamaño no
+    // debe descartarla, porque sigue siendo una ventana real y abierta.
+    if !is_minimized(window) {
+        let (Ok(width), Ok(height)) = (window.width(), window.height()) else {
+            return false;
+        };
+        if width < MIN_WIDTH || height < MIN_HEIGHT {
+            return false;
+        }
     }
     !is_cloaked(window.as_raw_hwnd())
+}
+
+fn is_minimized(window: &Window) -> bool {
+    unsafe { IsIconic(window.as_raw_hwnd() as _) != 0 }
 }
 
 /// DWM marca con `DWMWA_CLOAKED` las ventanas que no se ven aunque Win32
