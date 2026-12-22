@@ -49,6 +49,8 @@ pub struct App {
     output_dir: PathBuf,
     /// Zona elegida (píxeles físicos del monitor). `None` = pantalla completa.
     region: Option<Region>,
+    /// Modo visible del selector de área (pantalla, zona o ventana).
+    capture_mode: AreaMode,
     /// Sesión de captura que prepara la imagen para el selector de zona.
     screenshot_session: Option<(Recorder, Instant)>,
     /// Selector de zona a pantalla completa.
@@ -321,6 +323,7 @@ impl App {
                 width,
                 height,
             }),
+            capture_mode: AreaMode::Screen,
             screenshot_session: None,
             selector: None,
             phase: Phase::Idle,
@@ -384,6 +387,11 @@ impl App {
         };
         if let Some(title) = window_title {
             app.window_target = find_window_by_title(&title);
+        }
+        if app.window_target.is_some() {
+            app.capture_mode = AreaMode::Window;
+        } else if app.region.is_some() {
+            app.capture_mode = AreaMode::Region;
         }
         app.autostart = crate::autostart::is_enabled();
         crate::tray::start();
@@ -901,12 +909,16 @@ impl App {
             return;
         }
         self.window_geometry_saved = Instant::now();
-        let rect = ctx.input(|input| input.viewport().outer_rect);
-        let Some(rect) = rect else {
+        // La posición es la del rectángulo exterior, pero el tamaño debe ser
+        // el interior (cliente): si se guarda el exterior, la ventana crece
+        // en cada arranque al aplicarlo como tamaño interior.
+        let outer = ctx.input(|input| input.viewport().outer_rect);
+        let inner = ctx.input(|input| input.viewport().inner_rect);
+        let (Some(outer), Some(inner)) = (outer, inner) else {
             return;
         };
-        let position = [rect.min.x, rect.min.y];
-        let size = [rect.width(), rect.height()];
+        let position = [outer.min.x, outer.min.y];
+        let size = [inner.width(), inner.height()];
         let changed = self.window_pos.is_none_or(|old| {
             (old[0] - position[0]).abs() > 1.0 || (old[1] - position[1]).abs() > 1.0
         }) || self
@@ -1470,16 +1482,7 @@ impl App {
 
     /// Modo de captura actual: pantalla completa, zona o ventana.
     fn area_mode(&self) -> AreaMode {
-        if self.window_target.is_some() {
-            AreaMode::Window
-        } else if self.region.is_some()
-            || self.selector.is_some()
-            || self.screenshot_session.is_some()
-        {
-            AreaMode::Region
-        } else {
-            AreaMode::Screen
-        }
+        self.capture_mode
     }
 
     /// Reenumera las ventanas capturables (como mucho cada 2 s).
@@ -1629,6 +1632,7 @@ impl App {
                                 (AreaMode::Window, "Ventana"),
                             ],
                         ) {
+                            self.capture_mode = mode;
                             match mode {
                                 AreaMode::Screen => {
                                     self.region = None;
