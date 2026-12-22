@@ -198,10 +198,15 @@ fn english(text: &str) -> Option<&'static str> {
         "Nivel del micrófono" => "Microphone level",
         "Detectando sonido" => "Sound detected",
         "Sin señal: habla o reproduce algo" => "No signal: speak or play something",
+        "Si no se mueve, revisa el micrófono elegido y los permisos de Windows." => {
+            "If it doesn't move, check the selected microphone and Windows permissions."
+        }
         "Mezcla el micrófono predeterminado con el audio del sistema." => {
             "Mixes the default microphone with system audio."
         }
         "Dispositivo de salida" => "Output device",
+        "Dispositivo de micrófono" => "Microphone device",
+        "Actualizar dispositivos" => "Refresh devices",
         "Predeterminado" => "Default",
         "Ganancia" => "Gain",
         "Grabar / detener" => "Record / stop",

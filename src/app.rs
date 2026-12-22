@@ -81,6 +81,9 @@ pub struct App {
     audio_devices: Vec<String>,
     audio_gain: f32,
     capture_microphone: bool,
+    microphone_device: Option<String>,
+    microphone_devices: Vec<String>,
+    audio_devices_refresh: Instant,
     /// Medidor en vivo del micrófono mientras se configura (pestaña Audio).
     mic_monitor: Option<crate::audio::MicMonitor>,
     /// Ventana elegida como fuente de captura (alternativa a pantalla/zona).
@@ -348,6 +351,11 @@ impl App {
             audio_devices: crate::audio::list_render_devices(),
             audio_gain: config.audio_gain,
             capture_microphone: config.capture_microphone,
+            microphone_device: config.microphone_device,
+            microphone_devices: crate::audio::list_capture_devices(),
+            audio_devices_refresh: Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(Instant::now),
             mic_monitor: None,
             window_target: None,
             window_list: Vec::new(),
@@ -399,6 +407,7 @@ impl App {
             max_megabytes: self.max_megabytes,
             audio_device: self.audio_device.clone(),
             audio_gain: self.audio_gain,
+            microphone_device: self.microphone_device.clone(),
             window_pos: self.window_pos,
             window_size: self.window_size,
             pause_shortcut: self.pause_shortcut,
@@ -589,6 +598,7 @@ impl App {
             audio_device: self.audio_device.clone(),
             audio_gain: self.audio_gain,
             capture_microphone: self.capture_microphone,
+            microphone_device: self.microphone_device.clone(),
         };
         match Recorder::start(config) {
             Ok(recorder) => {
@@ -668,6 +678,7 @@ impl App {
             audio_device: None,
             audio_gain: 1.0,
             capture_microphone: false,
+            microphone_device: None,
         };
         match Recorder::start(config) {
             Ok(session) => {
@@ -1041,6 +1052,17 @@ impl App {
             && (!self.settings_open || self.settings_tab != SettingsTab::Audio || busy)
         {
             self.mic_monitor = None;
+        }
+
+        // Los auriculares Bluetooth aparecen y desaparecen: refresca la lista
+        // mientras la pestaña de Audio está abierta.
+        if self.settings_open
+            && self.settings_tab == SettingsTab::Audio
+            && self.audio_devices_refresh.elapsed() > Duration::from_secs(3)
+        {
+            self.audio_devices_refresh = Instant::now();
+            self.audio_devices = crate::audio::list_render_devices();
+            self.microphone_devices = crate::audio::list_capture_devices();
         }
     }
 
@@ -2228,7 +2250,8 @@ impl App {
                         });
                         if self.capture_microphone && !locked {
                             if self.mic_monitor.is_none() {
-                                match crate::audio::MicMonitor::start() {
+                                match crate::audio::MicMonitor::start(self.microphone_device.clone())
+                                {
                                     Ok(monitor) => self.mic_monitor = Some(monitor),
                                     Err(error) => {
                                         self.notice =
@@ -2257,8 +2280,52 @@ impl App {
                                             .color(theme::rec()),
                                     );
                                 }
+                                ui.label(
+                                    i18n::rich_text(
+                                        "Si no se mueve, revisa el micrófono elegido y los permisos de Windows.",
+                                    )
+                                    .size(10.0)
+                                    .color(theme::dim()),
+                                );
                                 ui.ctx().request_repaint_after(Duration::from_millis(60));
                             }
+                        }
+                        ui.add_space(8.0);
+                        widgets::field_label(ui, "Dispositivo de micrófono");
+                        let mut selected_mic = self
+                            .microphone_device
+                            .clone()
+                            .unwrap_or_else(|| "Predeterminado".to_owned());
+                        let mut mic_options = vec!["Predeterminado".to_owned()];
+                        mic_options.extend(self.microphone_devices.iter().cloned());
+                        egui::ComboBox::from_id_salt("dispositivo-microfono")
+                            .width(ui.available_width() - 4.0)
+                            .selected_text(i18n::tr(&selected_mic))
+                            .show_ui(ui, |ui| {
+                                for option in &mic_options {
+                                    ui.selectable_value(
+                                        &mut selected_mic,
+                                        option.clone(),
+                                        i18n::tr(option),
+                                    );
+                                }
+                            });
+                        let new_mic = if selected_mic == "Predeterminado" {
+                            None
+                        } else {
+                            Some(selected_mic.clone())
+                        };
+                        if new_mic != self.microphone_device {
+                            self.microphone_device = new_mic;
+                            // Reinicia el medidor con el dispositivo nuevo.
+                            self.mic_monitor = None;
+                            self.save_config();
+                        }
+                        ui.add_space(4.0);
+                        if widgets::ghost_button(ui, "Actualizar dispositivos", true).clicked() {
+                            self.audio_devices = crate::audio::list_render_devices();
+                            self.microphone_devices = crate::audio::list_capture_devices();
+                            self.audio_devices_refresh = Instant::now();
                         }
                         ui.add_space(8.0);
                         widgets::field_label(ui, "Dispositivo de salida");

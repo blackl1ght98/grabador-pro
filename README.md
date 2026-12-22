@@ -20,8 +20,10 @@ oscuro y claro.
 - Pausa y reanudación: el tiempo pausado se recorta del video y del audio, así
   que la grabación resultante no contiene la pausa.
 - Micrófono opcional: se mezcla con el audio del sistema (con saturación, sin
-  distorsionar por desbordamiento) y un medidor en vivo en Ajustes → Audio
-  permite comprobar que detecta sonido antes de grabar.
+  distorsionar por desbordamiento), con selector de dispositivo y un medidor
+  en vivo en Ajustes → Audio para comprobar que detecta sonido antes de grabar.
+  Por defecto usa el micrófono «de comunicaciones» de Windows (donde suelen
+  estar los auriculares inalámbricos) y la lista se refresca al conectarlos.
 - Grabación segura: se escribe en un archivo temporal y solo se renombra al
   finalizar, para que un cierre brusco no deje un MP4 inválido.
 - Límites opcionales de duración y tamaño: la grabación se detiene sola.
@@ -71,9 +73,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.1.4.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.1.5.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.1.4.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.1.5.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

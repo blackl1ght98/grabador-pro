@@ -296,6 +296,8 @@ pub struct Config {
     pub audio_device: Option<String>,
     /// Ganancia aplicada al audio del sistema (1.0 = sin cambios).
     pub audio_gain: f32,
+    /// Nombre del micrófono elegido; `None` = predeterminado.
+    pub microphone_device: Option<String>,
     /// Posición y tamaño recordados de la ventana.
     pub window_pos: Option<[f32; 2]>,
     pub window_size: Option<[f32; 2]>,
@@ -329,6 +331,7 @@ impl Default for Config {
             max_megabytes: 0,
             audio_device: None,
             audio_gain: 1.0,
+            microphone_device: None,
             window_pos: None,
             window_size: None,
             pause_shortcut: DEFAULT_PAUSE_SHORTCUT,
@@ -387,6 +390,7 @@ impl Config {
                 "megabytes" => config.max_megabytes = value.parse().unwrap_or(config.max_megabytes),
                 "dispositivo_audio" => config.audio_device = Some(value.to_owned()),
                 "ganancia" => config.audio_gain = value.parse().unwrap_or(config.audio_gain),
+                "dispositivo_microfono" => config.microphone_device = Some(value.to_owned()),
                 "ventana_pos" => {
                     let parts: Vec<f32> = value
                         .split(',')
@@ -448,6 +452,9 @@ impl Config {
         text.push_str(&format!("megabytes={}\n", self.max_megabytes));
         if let Some(device) = &self.audio_device {
             text.push_str(&format!("dispositivo_audio={device}\n"));
+        }
+        if let Some(device) = &self.microphone_device {
+            text.push_str(&format!("dispositivo_microfono={device}\n"));
         }
         text.push_str(&format!("ganancia={:.2}\n", self.audio_gain));
         if let Some(position) = self.window_pos {
@@ -522,6 +529,7 @@ mod tests {
             max_megabytes: 100,
             audio_device: Some("Altavoces".to_owned()),
             audio_gain: 1.5,
+            microphone_device: Some("Micrófono USB".to_owned()),
             window_pos: Some([100.0, 200.0]),
             window_size: Some([1180.0, 780.0]),
             pause_shortcut: Shortcut::parse("Alt+5").unwrap(),
@@ -545,6 +553,7 @@ mod tests {
         assert_eq!(loaded.max_megabytes, 100);
         assert_eq!(loaded.audio_device, config.audio_device);
         assert_eq!(loaded.audio_gain, 1.5);
+        assert_eq!(loaded.microphone_device, config.microphone_device);
         assert_eq!(loaded.window_pos, config.window_pos);
         assert_eq!(loaded.window_size, config.window_size);
         assert_eq!(loaded.pause_shortcut, config.pause_shortcut);

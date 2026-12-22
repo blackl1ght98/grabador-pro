@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use wasapi::{
-    AudioCaptureClient, AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode,
+    AudioCaptureClient, AudioClient, DeviceEnumerator, Direction, Role, SampleType, StreamMode,
     WaveFormat, initialize_mta,
 };
 
@@ -34,11 +34,12 @@ pub fn spawn(
     shared: Arc<Shared>,
     device_name: Option<String>,
     microphone: bool,
+    microphone_device: Option<String>,
 ) -> Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("grabador-audio".into())
         .spawn(move || {
-            if let Err(e) = run(shared.clone(), device_name, microphone) {
+            if let Err(e) = run(shared.clone(), device_name, microphone, microphone_device) {
                 diag!("Audio del sistema: {e:#}");
                 shared.set_error(format!("Audio del sistema: {e:#}"));
             }
@@ -48,11 +49,20 @@ pub fn spawn(
 
 /// Nombres de los dispositivos de reproducción disponibles para loopback.
 pub fn list_render_devices() -> Vec<String> {
+    list_devices(Direction::Render)
+}
+
+/// Nombres de los dispositivos de captura (micrófonos) disponibles.
+pub fn list_capture_devices() -> Vec<String> {
+    list_devices(Direction::Capture)
+}
+
+fn list_devices(direction: Direction) -> Vec<String> {
     let _ = initialize_mta();
     let Ok(enumerator) = DeviceEnumerator::new() else {
         return Vec::new();
     };
-    let Ok(collection) = enumerator.get_device_collection(Direction::Render) else {
+    let Ok(collection) = enumerator.get_device_collection(direction) else {
         return Vec::new();
     };
     let mut names = Vec::new();
@@ -77,20 +87,38 @@ fn stream_format() -> WaveFormat {
     )
 }
 
-fn run(shared: Arc<Shared>, device_name: Option<String>, microphone: bool) -> Result<()> {
+fn run(
+    shared: Arc<Shared>,
+    device_name: Option<String>,
+    microphone: bool,
+    microphone_device: Option<String>,
+) -> Result<()> {
     initialize_mta().ok().map_err(|e| anyhow!("COM: {e}"))?;
 
     let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("{e}"))?;
-    let collection = enumerator
-        .get_device_collection(Direction::Render)
-        .map_err(|e| anyhow!("{e}"))?;
-    let device = match device_name {
-        Some(name) => collection
-            .get_device_with_name(&name)
-            .map_err(|e| anyhow!("dispositivo «{name}» no disponible: {e}"))?,
-        None => enumerator
+    let default_render = || {
+        enumerator
             .get_default_device(Direction::Render)
-            .map_err(|e| anyhow!("no hay dispositivo de salida de audio: {e}"))?,
+            .map_err(|e| anyhow!("no hay dispositivo de salida de audio: {e}"))
+    };
+    let device = match &device_name {
+        Some(name) => {
+            let collection = enumerator
+                .get_device_collection(Direction::Render)
+                .map_err(|e| anyhow!("{e}"))?;
+            match collection.get_device_with_name(name) {
+                Ok(device) => device,
+                Err(e) => {
+                    // Los auriculares Bluetooth van y vienen: mejor seguir
+                    // grabando con el predeterminado que fallar.
+                    diag!(
+                        "Dispositivo de salida «{name}» no disponible ({e}); se usa el predeterminado"
+                    );
+                    default_render()?
+                }
+            }
+        }
+        None => default_render()?,
     };
     let mut client = device.get_iaudioclient().map_err(|e| anyhow!("{e}"))?;
 
@@ -118,7 +146,7 @@ fn run(shared: Arc<Shared>, device_name: Option<String>, microphone: bool) -> Re
 
     // Micrófono opcional: si falla, se graba igualmente el audio del sistema.
     let mut mic = if microphone {
-        match open_microphone() {
+        match open_microphone(microphone_device.as_deref()) {
             Ok((mic_client, mic_capture)) => {
                 diag!("Micrófono abierto para mezclar en la grabación");
                 Some((mic_client, mic_capture))
@@ -225,12 +253,32 @@ fn run(shared: Arc<Shared>, device_name: Option<String>, microphone: bool) -> Re
     Ok(())
 }
 
-/// Abre el micrófono predeterminado con el mismo formato que el encoder.
-fn open_microphone() -> Result<(AudioClient, AudioCaptureClient)> {
+/// Abre un micrófono con el mismo formato que el encoder. Si el nombre ya no
+/// existe (auriculares desconectados), usa el dispositivo predeterminado.
+fn open_microphone(device_name: Option<&str>) -> Result<(AudioClient, AudioCaptureClient)> {
     let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("{e}"))?;
-    let device = enumerator
-        .get_default_device(Direction::Capture)
-        .map_err(|e| anyhow!("no hay micrófono: {e}"))?;
+    let default_capture = || {
+        // El rol de comunicaciones es el que Windows asigna al micrófono de
+        // los auriculares inalámbricos.
+        enumerator
+            .get_default_device_for_role(Direction::Capture, Role::Communications)
+            .map_err(|e| anyhow!("no hay micrófono: {e}"))
+    };
+    let device = match device_name {
+        Some(name) => {
+            let collection = enumerator
+                .get_device_collection(Direction::Capture)
+                .map_err(|e| anyhow!("{e}"))?;
+            match collection.get_device_with_name(name) {
+                Ok(device) => device,
+                Err(error) => {
+                    diag!("Micrófono «{name}» no disponible ({error}); se usa el predeterminado");
+                    default_capture()?
+                }
+            }
+        }
+        None => default_capture()?,
+    };
     let mut client = device.get_iaudioclient().map_err(|e| anyhow!("{e}"))?;
     let (_, min_period) = client.get_device_period().map_err(|e| anyhow!("{e}"))?;
     client
@@ -263,8 +311,8 @@ pub struct MicMonitor {
 }
 
 impl MicMonitor {
-    /// Abre el micrófono predeterminado y empieza a medir.
-    pub fn start() -> Result<Self> {
+    /// Abre el micrófono indicado (o el predeterminado) y empieza a medir.
+    pub fn start(device_name: Option<String>) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let error = Arc::new(std::sync::Mutex::new(None));
@@ -273,7 +321,7 @@ impl MicMonitor {
         let thread = thread::Builder::new()
             .name("grabador-micro-nivel".into())
             .spawn(move || {
-                if let Err(e) = monitor_microphone(&stop_thread, &level_thread) {
+                if let Err(e) = monitor_microphone(&stop_thread, &level_thread, device_name) {
                     diag!("Monitor de micrófono: {e:#}");
                     *error_thread.lock().unwrap() = Some(format!("{e:#}"));
                 }
@@ -307,9 +355,13 @@ impl Drop for MicMonitor {
     }
 }
 
-fn monitor_microphone(stop: &AtomicBool, level: &AtomicU32) -> Result<()> {
+fn monitor_microphone(
+    stop: &AtomicBool,
+    level: &AtomicU32,
+    device_name: Option<String>,
+) -> Result<()> {
     initialize_mta().ok().map_err(|e| anyhow!("COM: {e}"))?;
-    let (client, capture) = open_microphone()?;
+    let (client, capture) = open_microphone(device_name.as_deref())?;
     let mut queue: VecDeque<u8> = VecDeque::new();
     let mut smooth = 0.0f32;
     while !stop.load(Ordering::Relaxed) {

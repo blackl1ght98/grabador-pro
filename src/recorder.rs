@@ -106,6 +106,8 @@ pub struct RecorderConfig {
     pub audio_gain: f32,
     /// Mezcla el micrófono predeterminado con el audio del sistema.
     pub capture_microphone: bool,
+    /// Nombre del micrófono; `None` = predeterminado.
+    pub microphone_device: Option<String>,
 }
 
 /// Ventana elegida para la captura: identificador nativo y título legible.
@@ -620,6 +622,7 @@ impl Recorder {
                 shared.clone(),
                 config.audio_device.clone(),
                 config.capture_microphone,
+                config.microphone_device.clone(),
             )?)
         } else {
             None

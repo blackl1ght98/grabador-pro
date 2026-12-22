@@ -234,6 +234,7 @@ fn headless_record(
         audio_device,
         audio_gain,
         capture_microphone,
+        microphone_device: None,
     };
     match recorder::Recorder::start(config) {
         Ok(recorder) => {
