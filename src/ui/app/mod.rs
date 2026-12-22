@@ -38,6 +38,7 @@ use crate::{
 };
 
 mod about;
+mod annotations;
 mod capture_panel;
 mod chrome;
 mod hud;
@@ -137,6 +138,8 @@ pub struct App {
     audio_devices_refresh: Instant,
     /// Medidor en vivo del micrófono mientras se configura (pestaña Audio).
     mic_monitor: Option<Box<dyn MicLevelMonitor>>,
+    /// Herramientas y trazo en curso de las anotaciones.
+    annotation: annotations::AnnotationState,
     /// Ventana elegida como fuente de captura (alternativa a pantalla/zona).
     window_target: Option<WindowTarget>,
     window_list: Vec<WindowEntry>,
@@ -226,6 +229,7 @@ enum Action {
     Stop,
     TogglePause,
     Marker,
+    ToggleAnnotation,
     NewRecording,
     OpenFolder(PathBuf),
     StartRegionPicker,
@@ -348,6 +352,7 @@ impl App {
                 .checked_sub(Duration::from_secs(60))
                 .unwrap_or_else(Instant::now),
             mic_monitor: None,
+            annotation: annotations::AnnotationState::default(),
             window_target: None,
             window_list: Vec::new(),
             last_window_refresh: Instant::now()
@@ -634,6 +639,10 @@ impl App {
         // el hilo de audio de la grabación.
         self.mic_monitor = None;
         self.markers.clear();
+        self.annotation.reset_current();
+        // La ventana de la app no debe salir en el vídeo (y menos aún la
+        // vista previa que se usa para anotar).
+        set_main_window_capture_affinity(true);
         if self.capture_mode == AreaMode::Window && self.window_target.is_none() {
             self.notice = Some((
                 i18n::t("Elige una ventana para grabar").to_owned(),
@@ -692,6 +701,7 @@ impl App {
                 };
             }
             Err(e) => {
+                set_main_window_capture_affinity(false);
                 self.phase = Phase::Failed {
                     message: format!("{e:#}"),
                 }
@@ -879,6 +889,7 @@ impl App {
             Some(Action::Stop) => self.stop_recording(),
             Some(Action::TogglePause) => self.toggle_pause(),
             Some(Action::Marker) => self.add_marker(),
+            Some(Action::ToggleAnnotation) => self.toggle_annotation(),
             Some(Action::NewRecording) => {
                 self.preview_texture = None;
                 self.level_smooth = 0.0;
@@ -1119,6 +1130,7 @@ impl App {
         }
         if let Some(result) = outcome {
             self.hud = None;
+            set_main_window_capture_affinity(false);
             self.phase = match result {
                 Ok((path, warning)) => {
                     self.save_recording_metadata(&path);

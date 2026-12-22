@@ -40,6 +40,7 @@ use super::{audio, diagnostics::diag};
 use crate::{
     application::ports::{MonitorCatalog, RecordingBackend, RecordingEngine, RecordingHandle},
     domain::{
+        annotation::{AnnotationLayer, AnnotationTool, Stroke},
         capture::{MonitorInfo, Region, WindowTarget},
         recording::{PreviewFrame, RecordingRequest},
     },
@@ -149,6 +150,8 @@ pub struct Shared {
     pub clicks: Mutex<Vec<(Instant, (i32, i32))>>,
     /// Anillos realmente pintados (diagnóstico).
     pub painted_clicks: AtomicU64,
+    /// Trazos de anotación que se componen sobre el video.
+    pub annotations: Mutex<AnnotationLayer>,
 }
 
 impl Shared {
@@ -266,6 +269,17 @@ impl CaptureHandler {
             self.shared.capture_origin,
             clicks.as_slice(),
         );
+    }
+
+    /// Dibuja los trazos de anotación activos sobre el búfer actual.
+    fn paint_annotations(&mut self, width: u32, height: u32) {
+        let layer = self.shared.annotations.lock().unwrap();
+        if !layer.enabled || layer.strokes.is_empty() {
+            return;
+        }
+        for stroke in &layer.strokes {
+            draw_stroke(&mut self.flip_buffer, width, height, stroke);
+        }
     }
 
     /// Cierra el encoder y detiene la captura. Se usa tanto al parar como
@@ -389,6 +403,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         }
 
         let preview_due = self.last_preview.elapsed() >= self.shared.preview_interval;
+        let annotating = self.shared.annotations.lock().unwrap().enabled;
 
         if let Some(region) = self.shared.region {
             // Ruta con recorte: copiamos solo la zona a CPU y la enviamos como
@@ -422,6 +437,9 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             }
             flip_rows(data, width, height, &mut self.flip_buffer);
             self.paint_clicks(width, height);
+            if annotating {
+                self.paint_annotations(width, height);
+            }
 
             let mut slot = self.shared.encoder.lock().unwrap();
             if let Some(encoder) = slot.as_mut()
@@ -437,7 +455,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             }
         } else {
             let shift = self.shared.pause_shift_100ns();
-            if shift > 0 || self.shared.highlight_clicks {
+            if shift > 0 || self.shared.highlight_clicks || annotating {
                 // Después de una pausa el video se corta igual que el audio:
                 // el timestamp se desplaza y se envía por la ruta de búfer,
                 // que permite fijarlo.
@@ -464,6 +482,9 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 }
                 flip_rows(data, width, height, &mut self.flip_buffer);
                 self.paint_clicks(width, height);
+                if annotating {
+                    self.paint_annotations(width, height);
+                }
 
                 let mut slot = self.shared.encoder.lock().unwrap();
                 if let Some(encoder) = slot.as_mut()
@@ -612,6 +633,7 @@ impl Recorder {
             capture_origin,
             clicks: Mutex::new(Vec::new()),
             painted_clicks: AtomicU64::new(0),
+            annotations: Mutex::new(AnnotationLayer::default()),
         });
 
         diag!(
@@ -750,6 +772,11 @@ impl Recorder {
     /// una advertencia opcional.
     pub fn wait(mut self) -> Result<(PathBuf, Option<String>)> {
         self.request_stop();
+        diag!(
+            "Anotaciones: {} trazos · {} marcadores de clic",
+            self.shared.annotations.lock().unwrap().strokes.len(),
+            self.shared.clicks.lock().unwrap().len()
+        );
         if let Some(thread) = self.watchdog_thread.take() {
             let _ = thread.join();
         }
@@ -1002,6 +1029,30 @@ impl RecordingBackend for Shared {
     fn take_screenshot(&self) -> Option<PreviewFrame> {
         self.screenshot.lock().unwrap().take()
     }
+
+    fn annotation_enabled(&self) -> bool {
+        self.annotations.lock().unwrap().enabled
+    }
+
+    fn set_annotation_enabled(&self, enabled: bool) {
+        self.annotations.lock().unwrap().enabled = enabled;
+    }
+
+    fn annotations(&self) -> Vec<Stroke> {
+        self.annotations.lock().unwrap().strokes.clone()
+    }
+
+    fn add_stroke(&self, stroke: Stroke) {
+        self.annotations.lock().unwrap().strokes.push(stroke);
+    }
+
+    fn undo_stroke(&self) {
+        self.annotations.lock().unwrap().strokes.pop();
+    }
+
+    fn clear_strokes(&self) {
+        self.annotations.lock().unwrap().strokes.clear();
+    }
 }
 
 /// Motor de captura real de Windows.
@@ -1150,5 +1201,138 @@ mod tests {
         let clicks = [(Instant::now() - Duration::from_millis(900), (100, 60))];
         draw_clicks(&mut old, width, height, (0, 0), &clicks);
         assert!(old.iter().all(|byte| *byte == 0));
+    }
+}
+
+/// Dibuja un trazo de anotación sobre el búfer BGRA (de abajo a arriba).
+fn draw_stroke(buffer: &mut [u8], width: u32, height: u32, stroke: &Stroke) {
+    if stroke.points.len() < 2 {
+        return;
+    }
+    let to_px = |(x, y): (f32, f32)| (x * width as f32, y * height as f32);
+    let thickness = (width as f32 * stroke.width).max(2.0);
+    match stroke.tool {
+        AnnotationTool::Pen => {
+            for pair in stroke.points.windows(2) {
+                draw_segment(
+                    buffer,
+                    width,
+                    height,
+                    to_px(pair[0]),
+                    to_px(pair[1]),
+                    thickness,
+                    stroke.color,
+                );
+            }
+        }
+        AnnotationTool::Rectangle => {
+            let from = to_px(stroke.points[0]);
+            let to = to_px(*stroke.points.last().unwrap());
+            let corners = [
+                (from.0.min(to.0), from.1.min(to.1)),
+                (from.0.max(to.0), from.1.min(to.1)),
+                (from.0.max(to.0), from.1.max(to.1)),
+                (from.0.min(to.0), from.1.max(to.1)),
+            ];
+            for index in 0..4 {
+                draw_segment(
+                    buffer,
+                    width,
+                    height,
+                    corners[index],
+                    corners[(index + 1) % 4],
+                    thickness,
+                    stroke.color,
+                );
+            }
+        }
+        AnnotationTool::Arrow => {
+            let from = to_px(stroke.points[0]);
+            let to = to_px(*stroke.points.last().unwrap());
+            draw_segment(buffer, width, height, from, to, thickness, stroke.color);
+            // Cabeza de la flecha.
+            let dx = to.0 - from.0;
+            let dy = to.1 - from.1;
+            let length = (dx * dx + dy * dy).sqrt().max(1.0);
+            let direction = (dx / length, dy / length);
+            let head = (thickness * 4.0).max(12.0);
+            for angle in [2.6f32, -2.6] {
+                let (sin, cos) = angle.sin_cos();
+                let end = (
+                    to.0 + (direction.0 * cos - direction.1 * sin) * head,
+                    to.1 + (direction.0 * sin + direction.1 * cos) * head,
+                );
+                draw_segment(buffer, width, height, to, end, thickness, stroke.color);
+            }
+        }
+    }
+}
+
+/// Pinta un segmento grueso con mezcla alfa.
+fn draw_segment(
+    buffer: &mut [u8],
+    width: u32,
+    height: u32,
+    from: (f32, f32),
+    to: (f32, f32),
+    thickness: f32,
+    color: [u8; 3],
+) {
+    const ALPHA: f32 = 0.85;
+    let min_x = (from.0.min(to.0) - thickness).max(0.0) as u32;
+    let max_x = (from.0.max(to.0) + thickness).min(width as f32 - 1.0) as u32;
+    let min_y = (from.1.min(to.1) - thickness).max(0.0) as u32;
+    let max_y = (from.1.max(to.1) + thickness).min(height as f32 - 1.0) as u32;
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let length_sq = (dx * dx + dy * dy).max(0.0001);
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let px = x as f32;
+            let py = y as f32;
+            let t = (((px - from.0) * dx + (py - from.1) * dy) / length_sq).clamp(0.0, 1.0);
+            let nearest_x = from.0 + dx * t;
+            let nearest_y = from.1 + dy * t;
+            let distance = ((px - nearest_x).powi(2) + (py - nearest_y).powi(2)).sqrt();
+            if distance > thickness {
+                continue;
+            }
+            // El búfer llega de abajo a arriba.
+            let buffer_y = height - 1 - y;
+            let index = ((buffer_y * width + x) * 4) as usize;
+            if index + 3 > buffer.len() {
+                continue;
+            }
+            // BGRA: el color se escribe en orden inverso.
+            for (channel, value) in color.iter().rev().enumerate() {
+                let base = buffer[index + channel] as f32;
+                buffer[index + channel] = (base * (1.0 - ALPHA) + *value as f32 * ALPHA) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod annotation_tests {
+    use super::*;
+
+    #[test]
+    fn dibuja_trazo_de_anotacion() {
+        let width = 100u32;
+        let height = 100u32;
+        let mut buffer = vec![0u8; (width * height * 4) as usize];
+        let stroke = Stroke {
+            tool: AnnotationTool::Pen,
+            color: [255, 0, 0],
+            width: 0.05,
+            points: vec![(0.2, 0.5), (0.8, 0.5)],
+        };
+        draw_stroke(&mut buffer, width, height, &stroke);
+        // Línea horizontal en y=50 de la imagen: fila 49 del búfer invertido.
+        let index = ((49 * width + 50) * 4) as usize;
+        assert!(buffer[index + 2] > 100, "rojo en el centro de la línea");
+        // Lejos de la línea no se pinta nada.
+        let far = ((10 * width + 50) * 4) as usize;
+        assert_eq!(buffer[far + 2], 0);
     }
 }

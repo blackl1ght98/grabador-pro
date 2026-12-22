@@ -61,6 +61,15 @@ pub trait RecordingBackend: Send + Sync {
     fn error(&self) -> Option<String>;
     fn take_preview(&self) -> Option<PreviewFrame>;
     fn take_screenshot(&self) -> Option<PreviewFrame>;
+
+    /// ¿Está activo el modo de anotación?
+    fn annotation_enabled(&self) -> bool;
+    fn set_annotation_enabled(&self, enabled: bool);
+    /// Trazos actuales (copia para dibujarlos en la vista previa).
+    fn annotations(&self) -> Vec<crate::domain::annotation::Stroke>;
+    fn add_stroke(&self, stroke: crate::domain::annotation::Stroke);
+    fn undo_stroke(&self);
+    fn clear_strokes(&self);
 }
 
 /// Fábrica de grabaciones; la captura de Windows la implementa.

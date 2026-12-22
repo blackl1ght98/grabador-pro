@@ -63,6 +63,7 @@ oscuro y claro.
   tiempo transcurrido, FPS reales y tamaño del archivo.
 - **Resaltado de clics** opcional: dibuja un anillo que se expande y desvanece en cada clic del ratón durante la grabación (útil para tutoriales). Usa la ruta de copia por CPU, así que conviene activarlo solo cuando se necesita.
 - **Marcadores** durante la grabación (Alt+6 o el botón del transporte/HUD): guarda instantes concretos en los metadatos y los muestra en el historial.
+- **Anotaciones en vivo**: dibuja sobre la vista previa (lápiz, flecha, rectángulo, varios colores, deshacer y borrar) y los trazos se componen en el vídeo; la ventana de la app se excluye de la captura mientras grabas.
 - Cuenta atrás de 3 segundos, con opción de cancelar.
 
 ## Atajos
@@ -84,9 +85,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.6.0.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.7.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.6.0.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.7.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

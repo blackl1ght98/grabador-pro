@@ -4,7 +4,7 @@
 use super::*;
 
 impl App {
-    pub(super) fn preview(&self, ui: &mut egui::Ui, height: f32) {
+    pub(super) fn preview(&mut self, ui: &mut egui::Ui, height: f32) {
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
@@ -15,6 +15,7 @@ impl App {
             Stroke::new(1.0_f32, theme::line()),
         );
         let inner = rect.shrink(2.0);
+        let mut image_area: Option<Rect> = None;
 
         if let Some(texture) = &self.preview_texture {
             let tex_size = egui::vec2(texture.size()[0] as f32, texture.size()[1] as f32);
@@ -26,6 +27,7 @@ impl App {
                 egui::Image::new(egui::load::SizedTexture::new(texture.id(), size))
                     .rounding(Rounding::same(16.0)),
             );
+            image_area = Some(image_rect);
         } else if !matches!(self.phase, Phase::Countdown { .. }) {
             let painter = ui.painter();
             let center = inner.center() - egui::vec2(0.0, 10.0);
@@ -56,6 +58,10 @@ impl App {
                 FontId::proportional(13.5),
                 theme::dim(),
             );
+        }
+
+        if let Some(image_rect) = image_area {
+            self.annotation_overlay(ui, image_rect);
         }
 
         match &self.phase {
