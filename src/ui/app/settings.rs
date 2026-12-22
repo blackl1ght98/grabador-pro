@@ -9,7 +9,6 @@ pub(super) enum SettingsTab {
     Audio,
     Atajo,
     Historial,
-    AcercaDe,
     Actualizaciones,
 }
 
@@ -27,7 +26,6 @@ impl App {
                 (SettingsTab::Audio, "Audio"),
                 (SettingsTab::Atajo, "Atajo"),
                 (SettingsTab::Historial, "Historial"),
-                (SettingsTab::AcercaDe, "Acerca de"),
                 (SettingsTab::Actualizaciones, "Actualizaciones"),
             ];
             for (tab, label) in tabs {
@@ -69,38 +67,6 @@ impl App {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                   if self.settings_tab == SettingsTab::General {
-                    card(ui, |ui| {
-                        widgets::section_title(ui, "Apariencia");
-                        ui.add_space(6.0);
-                        widgets::field_label(ui, "Tema");
-                        let mut light = self.light_theme;
-                        if widgets::segmented(
-                            ui,
-                            "tema",
-                            &mut light,
-                            &[(false, "Oscuro"), (true, "Claro")],
-                        ) {
-                            self.light_theme = light;
-                            theme::set_light(light);
-                            theme::apply(ui.ctx());
-                            self.save_config();
-                        }
-                        ui.add_space(6.0);
-                        widgets::field_label(ui, "Idioma");
-                        let mut language = self.language;
-                        if widgets::segmented(
-                            ui,
-                            "idioma",
-                            &mut language,
-                            &[(i18n::Lang::Es, "Español"), (i18n::Lang::En, "English")],
-                        ) {
-                            self.language = language;
-                            i18n::set(language);
-                            self.save_config();
-                        }
-                    });
-                  }
                    if self.settings_tab == SettingsTab::General {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Sistema");
@@ -644,38 +610,6 @@ impl App {
                                 .checked_sub(Duration::from_secs(60))
                                 .unwrap_or_else(Instant::now);
                         }
-                    });
-                  }
-                   if self.settings_tab == SettingsTab::AcercaDe {
-                    card(ui, |ui| {
-                        widgets::section_title(ui, "Acerca de");
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-                            let center = rect.center();
-                            ui.painter().circle_filled(center, 7.5, theme::rec());
-                            ui.painter().circle_filled(center, 3.0, theme::text());
-                            ui.label(i18n::rich_text("Grabador Pro").size(14.0).color(theme::text()));
-                            ui.label(
-                                i18n::rich_text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                    .size(11.0)
-                                    .color(theme::muted()),
-                            );
-                        });
-                        ui.add_space(2.0);
-                        ui.label(
-                            i18n::rich_text(
-                                "Grabador de pantalla con audio del sistema para Windows.",
-                            )
-                            .size(11.5)
-                            .color(theme::dim()),
-                        );
-                        ui.label(
-                            i18n::rich_text("Rust · egui · Windows Graphics Capture · WASAPI")
-                                .size(10.5)
-                                .color(theme::dim()),
-                        );
                     });
                   }
                    if self.settings_tab == SettingsTab::Actualizaciones {

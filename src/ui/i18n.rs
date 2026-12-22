@@ -124,6 +124,7 @@ fn english(text: &str) -> Option<&'static str> {
             "Supports {fecha} and {hora} (or {date} and {time})."
         }
         "Carpeta" => "Folder",
+        "Cerrar" => "Close",
         "Procesando" => "Processing",
         "Guardado" => "Saved",
         "Error" => "Error",

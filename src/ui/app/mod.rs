@@ -37,6 +37,7 @@ use crate::{
     ui::{i18n, theme, widgets},
 };
 
+mod about;
 mod capture_panel;
 mod chrome;
 mod hud;
@@ -152,6 +153,7 @@ pub struct App {
     capture_height: f32,
     settings_open: bool,
     settings_tab: SettingsTab,
+    about_open: bool,
     light_theme: bool,
     language: crate::ui::i18n::Lang,
     autostart: bool,
@@ -220,6 +222,7 @@ enum Action {
     ClearRegion,
     OpenSettings,
     OpenSettingsTab(SettingsTab),
+    OpenAbout,
     Screenshot,
     CheckUpdates,
     OpenLog,
@@ -352,6 +355,7 @@ impl App {
             capture_height: 220.0,
             settings_open: false,
             settings_tab: SettingsTab::General,
+            about_open: false,
             light_theme: config.light_theme,
             language: crate::ui::i18n::Lang::from_code(&config.language),
             autostart: config.autostart,
@@ -843,6 +847,7 @@ impl App {
                 self.settings_open = true;
                 self.settings_tab = tab;
             }
+            Some(Action::OpenAbout) => self.about_open = true,
             Some(Action::Screenshot) => self.capture_screenshot(),
             Some(Action::CheckUpdates) => {
                 self.settings_open = true;
@@ -1306,6 +1311,7 @@ impl eframe::App for App {
                 self.settings_open = false;
             }
         }
+        self.about_window(ctx);
 
         egui::TopBottomPanel::bottom("transporte")
             .frame(

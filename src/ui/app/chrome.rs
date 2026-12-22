@@ -147,7 +147,7 @@ impl App {
 
                 ui.menu_button(i18n::t("Ayuda"), |ui| {
                     if ui.button(i18n::t("Acerca de")).clicked() {
-                        *action = Some(Action::OpenSettingsTab(SettingsTab::AcercaDe));
+                        *action = Some(Action::OpenAbout);
                         ui.close_menu();
                     }
                     if ui.button(i18n::t("Página de descargas")).clicked() {
