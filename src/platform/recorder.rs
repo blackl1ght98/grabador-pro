@@ -36,7 +36,14 @@ use windows_capture::{
     window::Window,
 };
 
-use crate::{audio, diagnostics::diag};
+use super::{audio, diagnostics::diag};
+use crate::{
+    application::ports::{RecordingBackend, RecordingEngine, RecordingHandle},
+    domain::{
+        capture::{Region, WindowTarget},
+        recording::{PreviewFrame, RecordingRequest},
+    },
+};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
 
@@ -56,32 +63,6 @@ fn temp_output_path(final_path: &Path) -> PathBuf {
         .and_then(|ext| ext.to_str())
         .unwrap_or("mp4");
     final_path.with_file_name(format!("{stem}.grabando.{extension}"))
-}
-
-/// Zona rectangular de la pantalla, en píxeles físicos.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Region {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Region {
-    /// Ajusta la zona a los límites de la pantalla, con lados pares
-    /// (H.264 4:2:0 los necesita).
-    pub fn clamp_to(self, screen_width: u32, screen_height: u32) -> Self {
-        let x = self.x.min(screen_width.saturating_sub(2)) & !1;
-        let y = self.y.min(screen_height.saturating_sub(2)) & !1;
-        let max_width = (screen_width - x) & !1;
-        let max_height = (screen_height - y) & !1;
-        Self {
-            x,
-            y,
-            width: (self.width & !1).clamp(2, max_width.max(2)),
-            height: (self.height & !1).clamp(2, max_height.max(2)),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -110,20 +91,6 @@ pub struct RecorderConfig {
     pub capture_microphone: bool,
     /// Nombre del micrófono; `None` = predeterminado.
     pub microphone_device: Option<String>,
-}
-
-/// Ventana elegida para la captura: identificador nativo y título legible.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WindowTarget {
-    pub hwnd: isize,
-    pub title: String,
-}
-
-/// Miniatura RGBA reducida para la vista previa de la interfaz.
-pub struct PreviewFrame {
-    pub rgba: Vec<u8>,
-    pub width: usize,
-    pub height: usize,
 }
 
 /// Estado compartido entre la interfaz, el hilo de captura y el de audio.
@@ -797,5 +764,132 @@ impl Drop for Recorder {
     fn drop(&mut self) {
         // Si la interfaz descarta la sesión, al menos detenemos la captura.
         self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Recorder {
+    /// Sesión ligera que captura una sola imagen de un monitor.
+    pub fn start_screenshot(monitor_index: usize) -> Result<Self> {
+        Self::start(RecorderConfig {
+            monitor_index,
+            fps: 30,
+            bitrate: 0,
+            capture_audio: false,
+            output_path: std::env::temp_dir().join("grabador-captura.mp4"),
+            region: None,
+            window: None,
+            screenshot_mode: true,
+            max_duration: None,
+            max_bytes: None,
+            audio_device: None,
+            audio_gain: 1.0,
+            capture_microphone: false,
+            microphone_device: None,
+        })
+    }
+}
+
+impl From<&RecordingRequest> for RecorderConfig {
+    fn from(request: &RecordingRequest) -> Self {
+        Self {
+            monitor_index: request.monitor_index,
+            fps: request.fps,
+            bitrate: request.bitrate,
+            capture_audio: request.capture_audio,
+            output_path: request.output_path.clone(),
+            region: request.region,
+            window: request.window.clone(),
+            screenshot_mode: false,
+            max_duration: request.max_duration,
+            max_bytes: request.max_bytes,
+            audio_device: request.audio_device.clone(),
+            audio_gain: request.audio_gain,
+            capture_microphone: request.capture_microphone,
+            microphone_device: request.microphone_device.clone(),
+        }
+    }
+}
+
+/// Adaptador del estado compartido al puerto que consume la UI.
+impl RecordingBackend for Shared {
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn request_pause(&self) {
+        Shared::request_pause(self);
+    }
+
+    fn request_resume(&self) {
+        Shared::request_resume(self);
+    }
+
+    fn is_paused(&self) -> bool {
+        Shared::is_paused(self)
+    }
+
+    fn is_alive(&self) -> bool {
+        self.capture_alive.load(Ordering::Relaxed)
+    }
+
+    fn active_elapsed(&self) -> Duration {
+        Shared::active_elapsed(self)
+    }
+
+    fn level(&self) -> f32 {
+        Shared::level(self)
+    }
+
+    fn video_frames(&self) -> u64 {
+        self.video_frames.load(Ordering::Relaxed)
+    }
+
+    fn temp_size(&self) -> u64 {
+        std::fs::metadata(&self.temp_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+    }
+
+    fn window_title(&self) -> Option<String> {
+        self.window_title.clone()
+    }
+
+    fn region(&self) -> Option<Region> {
+        self.region
+    }
+
+    fn error(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
+
+    fn take_preview(&self) -> Option<PreviewFrame> {
+        self.preview.lock().unwrap().take()
+    }
+
+    fn take_screenshot(&self) -> Option<PreviewFrame> {
+        self.screenshot.lock().unwrap().take()
+    }
+}
+
+/// Motor de captura real de Windows.
+pub struct WindowsRecordingEngine;
+
+impl RecordingEngine for WindowsRecordingEngine {
+    fn start(&self, request: &RecordingRequest) -> Result<Box<dyn RecordingHandle>> {
+        Ok(Box::new(Recorder::start(RecorderConfig::from(request))?))
+    }
+
+    fn start_screenshot(&self, monitor_index: usize) -> Result<Box<dyn RecordingHandle>> {
+        Ok(Box::new(Recorder::start_screenshot(monitor_index)?))
+    }
+}
+
+impl RecordingHandle for Recorder {
+    fn backend(&self) -> Arc<dyn RecordingBackend> {
+        self.shared().clone()
+    }
+
+    fn finish(self: Box<Self>) -> Result<(PathBuf, Option<String>)> {
+        (*self).wait()
     }
 }

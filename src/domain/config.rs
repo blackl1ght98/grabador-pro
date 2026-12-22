@@ -346,16 +346,8 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load() -> Self {
-        Self::load_from(&config_path()).unwrap_or_default()
-    }
-
-    pub fn save(&self) {
-        let _ = self.save_to(&config_path());
-    }
-
-    fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
-        let text = std::fs::read_to_string(path)?;
+    /// Reconstruye la configuración desde el texto guardado.
+    pub fn from_text(text: &str) -> Self {
         let mut config = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
@@ -423,13 +415,11 @@ impl Config {
                 _ => {}
             }
         }
-        Ok(config)
+        config
     }
 
-    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+    /// Serializa la configuración al formato de texto clave=valor.
+    pub fn to_text(&self) -> String {
         let mut text = String::new();
         text.push_str(&format!("atajo={}\n", self.shortcut.label()));
         text.push_str(&format!(
@@ -478,26 +468,8 @@ impl Config {
         text.push_str(&format!("tema_claro={}\n", u8::from(self.light_theme)));
         text.push_str(&format!("inicio_auto={}\n", u8::from(self.autostart)));
         text.push_str(&format!("bandeja={}\n", u8::from(self.minimize_to_tray)));
-        std::fs::write(path, text)
+        text
     }
-}
-
-/// Carpeta de datos de la aplicación: junto al ejecutable en modo portable
-/// (con `portable.txt`) o en `%APPDATA%\GrabadorPro`.
-pub fn data_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && dir.join("portable.txt").exists()
-    {
-        return dir.to_path_buf();
-    }
-    std::env::var("APPDATA")
-        .map(|appdata| PathBuf::from(appdata).join("GrabadorPro"))
-        .unwrap_or_else(|_| PathBuf::from("."))
-}
-
-fn config_path() -> PathBuf {
-    data_dir().join("config.txt")
 }
 
 #[cfg(test)]
@@ -515,8 +487,6 @@ mod tests {
 
     #[test]
     fn configuracion_ida_y_vuelta() {
-        let dir = std::env::temp_dir().join(format!("grabador-config-test-{}", std::process::id()));
-        let path = dir.join("config.txt");
         let config = Config {
             shortcut: Shortcut::parse("Ctrl+Alt+R").unwrap(),
             output_dir: Some(PathBuf::from(r"C:\Users\Guillermo\Videos")),
@@ -540,8 +510,7 @@ mod tests {
             autostart: true,
             minimize_to_tray: true,
         };
-        config.save_to(&path).unwrap();
-        let loaded = Config::load_from(&path).unwrap();
+        let loaded = Config::from_text(&config.to_text());
         assert_eq!(loaded.shortcut, config.shortcut);
         assert_eq!(loaded.fps, 30);
         assert_eq!(loaded.quality, "alta");
@@ -563,6 +532,5 @@ mod tests {
         assert!(loaded.light_theme);
         assert!(loaded.autostart);
         assert!(loaded.minimize_to_tray);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

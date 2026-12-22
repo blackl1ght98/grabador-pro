@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, anyhow};
 use image::save_buffer;
 
-use crate::recorder::{Recorder, RecorderConfig};
+use crate::platform::recorder::{Recorder, RecorderConfig};
 
 /// Captura el monitor indicado y guarda un PNG en `output_dir`.
 ///

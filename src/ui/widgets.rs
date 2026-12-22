@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Rounding, Sense, Stroke, Vec2};
 
-use crate::theme;
+use crate::ui::theme;
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -18,7 +18,7 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// Píldora compacta con punto de color opcional.
 pub fn pill(ui: &mut egui::Ui, label: &str, fg: Color32, dot: Option<Color32>) {
-    let label = crate::i18n::tr(label);
+    let label = crate::ui::i18n::tr(label);
     let galley = ui
         .painter()
         .layout_no_wrap(label, FontId::proportional(12.0), fg);
@@ -42,13 +42,13 @@ pub fn pill(ui: &mut egui::Ui, label: &str, fg: Color32, dot: Option<Color32>) {
 }
 
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
-    let text = crate::i18n::tr(text);
+    let text = crate::ui::i18n::tr(text);
     ui.label(egui::RichText::new(text).size(13.0).color(theme::text()));
     ui.add_space(2.0);
 }
 
 pub fn field_label(ui: &mut egui::Ui, text: &str) {
-    let text = crate::i18n::tr(text);
+    let text = crate::ui::i18n::tr(text);
     ui.label(egui::RichText::new(text).size(11.5).color(theme::muted()));
     ui.add_space(1.0);
 }
@@ -120,7 +120,7 @@ pub fn segmented<T: PartialEq + Copy>(
         } else {
             theme::muted()
         };
-        let label = crate::i18n::tr(label);
+        let label = crate::ui::i18n::tr(label);
         ui.painter().text(
             seg.center(),
             Align2::CENTER_CENTER,
@@ -228,7 +228,7 @@ pub fn record_button(ui: &mut egui::Ui, recording: bool, enabled: bool) -> egui:
 pub fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     let enabled = enabled && ui.is_enabled();
     let color = if enabled { theme::text() } else { theme::dim() };
-    let label = crate::i18n::tr(label);
+    let label = crate::ui::i18n::tr(label);
     let galley = ui
         .painter()
         .layout_no_wrap(label, FontId::proportional(12.5), color);
@@ -259,7 +259,7 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Resp
 pub fn accent_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     let enabled = enabled && ui.is_enabled();
     let text_color = if enabled { theme::ink() } else { theme::dim() };
-    let label = crate::i18n::tr(label);
+    let label = crate::ui::i18n::tr(label);
     let galley = ui
         .painter()
         .layout_no_wrap(label, FontId::proportional(12.5), text_color);

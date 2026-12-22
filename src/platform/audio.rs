@@ -20,7 +20,7 @@ use wasapi::{
     WaveFormat, initialize_mta,
 };
 
-use crate::{diagnostics::diag, recorder::Shared};
+use super::{diagnostics::diag, recorder::Shared};
 
 const SAMPLE_RATE: u64 = 48_000;
 const CHANNELS: usize = 2;
@@ -74,6 +74,19 @@ fn list_devices(direction: Direction) -> Vec<String> {
         }
     }
     names
+}
+
+/// Implementación WASAPI del catálogo de dispositivos.
+pub struct WasapiAudioDevices;
+
+impl crate::application::ports::AudioDeviceCatalog for WasapiAudioDevices {
+    fn render_devices(&self) -> Vec<String> {
+        list_render_devices()
+    }
+
+    fn capture_devices(&self) -> Vec<String> {
+        list_capture_devices()
+    }
 }
 
 fn stream_format() -> WaveFormat {

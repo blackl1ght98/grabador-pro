@@ -12,14 +12,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::IsIconic,
 };
 
-/// Ventana capturable mostrada en el selector.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct WindowEntry {
-    pub hwnd: isize,
-    pub title: String,
-    /// Está minimizada: se puede elegir, pero hay que restaurarla para grabar.
-    pub minimized: bool,
-}
+use crate::domain::capture::WindowEntry;
 
 /// Tamaño mínimo para considerar que una ventana es algo que se pueda grabar.
 const MIN_WIDTH: i32 = 64;
@@ -102,4 +95,13 @@ fn is_cloaked(raw_hwnd: *mut std::ffi::c_void) -> bool {
     };
     // Si DWM no responde, se deja la ventana en la lista.
     result == 0 && cloaked != 0
+}
+
+/// Implementación real del catálogo de ventanas.
+pub struct WindowsWindowCatalog;
+
+impl crate::application::ports::WindowCatalog for WindowsWindowCatalog {
+    fn list(&self) -> Vec<WindowEntry> {
+        list()
+    }
 }

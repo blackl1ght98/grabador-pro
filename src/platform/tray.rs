@@ -209,8 +209,8 @@ unsafe fn show_menu(hwnd: HWND) {
         if menu.is_null() {
             return;
         }
-        let show = wide(crate::i18n::t("Mostrar Grabador Pro"));
-        let exit = wide(crate::i18n::t("Salir"));
+        let show = wide(crate::ui::i18n::t("Mostrar Grabador Pro"));
+        let exit = wide(crate::ui::i18n::t("Salir"));
         AppendMenuW(menu, MF_STRING, MENU_SHOW, show.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_EXIT, exit.as_ptr());
 
@@ -233,7 +233,7 @@ unsafe fn show_menu(hwnd: HWND) {
 }
 
 fn restore_main_window() {
-    let Some(hwnd) = crate::app::main_window_hwnd() else {
+    let Some(hwnd) = crate::ui::app::main_window_hwnd() else {
         return;
     };
     unsafe {
@@ -244,7 +244,7 @@ fn restore_main_window() {
 }
 
 fn quit_app() {
-    let Some(hwnd) = crate::app::main_window_hwnd() else {
+    let Some(hwnd) = crate::ui::app::main_window_hwnd() else {
         return;
     };
     unsafe {

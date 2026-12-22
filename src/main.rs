@@ -2,34 +2,25 @@
 
 //! Grabador Pro: grabador de pantalla con audio del sistema para Windows.
 
-mod app;
-mod audio;
-mod autostart;
-mod config;
-mod diagnostics;
-mod i18n;
-mod recorder;
-mod screenshot;
-mod theme;
-mod tray;
-mod updater;
-mod widgets;
-mod window_list;
+mod application;
+mod domain;
+mod platform;
+mod ui;
 
 use std::{path::PathBuf, time::Duration};
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    diagnostics::init();
-    diagnostics::write(format!(
+    platform::diagnostics::init();
+    platform::diagnostics::write(format!(
         "Grabador Pro {} · inicio · args={:?}",
         env!("CARGO_PKG_VERSION"),
         std::env::args().skip(1).collect::<Vec<_>>()
     ));
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        diagnostics::write(format!("PÁNICO: {info}"));
+        platform::diagnostics::write(format!("PÁNICO: {info}"));
         default_hook(info);
     }));
     let args: Vec<String> = std::env::args().collect();
@@ -40,7 +31,7 @@ fn main() -> eframe::Result {
     }
 
     if args.iter().any(|a| a == "--check-updates") {
-        match updater::check_latest() {
+        match platform::updater::check_latest() {
             Ok(Some(release)) => println!(
                 "ACTUALIZACIÓN DISPONIBLE: {} ({}) -> {} [misma_versión={}]",
                 release.version, release.tag, release.exe_url, release.same_version
@@ -52,8 +43,8 @@ fn main() -> eframe::Result {
     }
 
     if args.iter().any(|a| a == "--install-update-test") {
-        match updater::check_latest() {
-            Ok(Some(release)) => match updater::download_and_schedule(&release) {
+        match platform::updater::check_latest() {
+            Ok(Some(release)) => match platform::updater::download_and_schedule(&release) {
                 Ok(script) => println!("ACTUALIZADOR_PREPARADO={}", script.display()),
                 Err(error) => println!("ERROR: {error}"),
             },
@@ -64,7 +55,7 @@ fn main() -> eframe::Result {
     }
 
     if args.iter().any(|a| a == "--list-windows") {
-        for entry in window_list::list() {
+        for entry in platform::window_catalog::list() {
             println!("{}", entry.title);
         }
         return Ok(());
@@ -87,7 +78,7 @@ fn main() -> eframe::Result {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| {
                 let parts: Vec<u32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
-                (parts.len() == 4).then(|| recorder::Region {
+                (parts.len() == 4).then(|| domain::capture::Region {
                     x: parts[0],
                     y: parts[1],
                     width: parts[2],
@@ -117,7 +108,7 @@ fn main() -> eframe::Result {
             .and_then(|title| {
                 windows_capture::window::Window::from_contains_name(title)
                     .ok()
-                    .map(|window| recorder::WindowTarget {
+                    .map(|window| domain::capture::WindowTarget {
                         hwnd: window.as_raw_hwnd() as isize,
                         title: window.title().unwrap_or_else(|_| title.clone()),
                     })
@@ -142,7 +133,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let saved = config::Config::load();
+    let saved = platform::config_store::load();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(saved.window_size.unwrap_or([1180.0, 780.0]))
         .with_min_inner_size([1000.0, 680.0])
@@ -159,10 +150,17 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
+    // Composición: la UI recibe los adaptadores concretos como trait objects.
+    let services = ui::app::Services {
+        engine: Box::new(platform::recorder::WindowsRecordingEngine),
+        config: Box::new(platform::config_store::FileConfigRepository),
+        windows: Box::new(platform::window_catalog::WindowsWindowCatalog),
+        audio: Box::new(platform::audio::WasapiAudioDevices),
+    };
     eframe::run_native(
         "Grabador Pro",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(ui::app::App::new(cc, services)))),
     )
 }
 
@@ -183,11 +181,11 @@ fn selftest() {
         }
         Err(e) => println!("Pantallas: ERROR {e}"),
     }
-    match audio::probe() {
+    match platform::audio::probe() {
         Ok(info) => println!("Audio: {info}"),
         Err(e) => println!("Audio: ERROR {e:#}"),
     }
-    let devices = audio::list_render_devices();
+    let devices = platform::audio::list_render_devices();
     println!("Dispositivos de salida ({}):", devices.len());
     for device in devices {
         println!("  - {device}");
@@ -200,15 +198,15 @@ fn selftest() {
 fn headless_record(
     seconds: u64,
     output: PathBuf,
-    region: Option<recorder::Region>,
+    region: Option<domain::capture::Region>,
     audio_device: Option<String>,
     audio_gain: f32,
     max_megabytes: Option<u32>,
-    window: Option<recorder::WindowTarget>,
+    window: Option<domain::capture::WindowTarget>,
     pause_seconds: Option<u64>,
     capture_microphone: bool,
 ) {
-    let config = recorder::RecorderConfig {
+    let config = platform::recorder::RecorderConfig {
         monitor_index: 0,
         fps: 60,
         bitrate: 14_000_000,
@@ -228,7 +226,7 @@ fn headless_record(
         capture_microphone,
         microphone_device: None,
     };
-    match recorder::Recorder::start(config) {
+    match platform::recorder::Recorder::start(config) {
         Ok(recorder) => {
             let shared = recorder.shared().clone();
             if let Some(pause) = pause_seconds {

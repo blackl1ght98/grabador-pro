@@ -19,7 +19,7 @@ const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 /// Prepara la carpeta de datos y el archivo de registro. Se llama una vez al
 /// arrancar; si falla, la app sigue funcionando sin registro.
 pub fn init() {
-    let dir = crate::config::data_dir();
+    let dir = super::config_store::data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("grabador.log");
     if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
@@ -48,7 +48,7 @@ pub fn write(message: impl AsRef<str>) {
 /// Atajo: `diag!("texto {variable}")` → `diagnostics::write(format!(...))`.
 macro_rules! diag {
     ($($arg:tt)*) => {
-        crate::diagnostics::write(format!($($arg)*))
+        crate::platform::diagnostics::write(format!($($arg)*))
     };
 }
 pub(crate) use diag;
