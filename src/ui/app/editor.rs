@@ -33,6 +33,9 @@ enum TimelineDrag {
     MoveStroke(usize, f64),
     ResizeStart(usize),
     ResizeEnd(usize),
+    MoveCut(usize, f64),
+    ResizeCutStart(usize),
+    ResizeCutEnd(usize),
 }
 
 struct ExportJob {
@@ -177,9 +180,15 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         editor.strokes.pop();
         editor.selected = None;
     }
-    if delete_key && let Some(index) = editor.selected {
-        editor.strokes.remove(index);
-        editor.selected = None;
+    if delete_key {
+        if let Some(index) = editor.selected {
+            editor.strokes.remove(index);
+            editor.selected = None;
+        } else if let Some(index) = editor.selected_cut {
+            editor.cuts.remove(index);
+            editor.selected_cut = None;
+            editor.cuts = crate::domain::edit::normalize(&editor.cuts);
+        }
     }
     if export_key && editor.export.is_none() {
         start_export(editor);
@@ -516,16 +525,59 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 editor.cuts = crate::domain::edit::normalize(&editor.cuts);
             }
         }
-    } else if cuts_response.clicked()
-        && let Some(position) = cuts_response.interact_pointer_pos()
-    {
-        let x = position.x;
-        editor.selected_cut = editor
-            .cuts
-            .iter()
-            .position(|cut| x >= to_x(cut.start) && x <= to_x(cut.end));
-        if editor.selected_cut.is_some() {
-            editor.selected = None;
+    } else {
+        // Arrastrar un corte: moverlo o estirar sus bordes.
+        if cuts_response.drag_started()
+            && let Some(position) = cuts_response.interact_pointer_pos()
+        {
+            let x = position.x;
+            let mut hit = None;
+            for (index, cut) in editor.cuts.iter().enumerate().rev() {
+                let left = to_x(cut.start);
+                let right = to_x(cut.end).max(left + 3.0);
+                if x >= left - 3.0 && x <= right + 3.0 {
+                    hit = Some((index, left, right));
+                    break;
+                }
+            }
+            if let Some((index, left, right)) = hit {
+                editor.selected_cut = Some(index);
+                editor.selected = None;
+                editor.timeline_drag = if (x - left).abs() < 6.0 {
+                    Some(TimelineDrag::ResizeCutStart(index))
+                } else if (x - right).abs() < 6.0 {
+                    Some(TimelineDrag::ResizeCutEnd(index))
+                } else {
+                    Some(TimelineDrag::MoveCut(
+                        index,
+                        from_x(x) - editor.cuts[index].start,
+                    ))
+                };
+            } else {
+                editor.timeline_drag = None;
+            }
+        }
+        if cuts_response.dragged()
+            && let Some(position) = cuts_response.interact_pointer_pos()
+        {
+            apply_timeline_drag(editor, from_x(position.x), duration);
+        }
+        if cuts_response.drag_stopped() {
+            editor.cuts = crate::domain::edit::normalize(&editor.cuts);
+            editor.selected_cut = None;
+            editor.timeline_drag = None;
+        }
+        if cuts_response.clicked()
+            && let Some(position) = cuts_response.interact_pointer_pos()
+        {
+            let x = position.x;
+            editor.selected_cut = editor
+                .cuts
+                .iter()
+                .position(|cut| x >= to_x(cut.start) && x <= to_x(cut.end));
+            if editor.selected_cut.is_some() {
+                editor.selected = None;
+            }
         }
     }
 
@@ -1088,8 +1140,15 @@ fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
 }
 
 enum AudioCommand {
-    Play(f64),
-    Seek(f64),
+    Play {
+        at: f64,
+        end: f64,
+        cuts: Vec<crate::domain::edit::Cut>,
+    },
+    Seek {
+        at: f64,
+        cuts: Vec<crate::domain::edit::Cut>,
+    },
     Pause,
     Stop,
 }
@@ -1132,7 +1191,11 @@ fn toggle_play(editor: &mut EditorState) {
             editor.audio = Some(AudioPlayback::start(editor.path.clone()));
         }
         if let Some(audio) = &editor.audio {
-            audio.send(AudioCommand::Play(editor.playhead));
+            audio.send(AudioCommand::Play {
+                at: editor.playhead,
+                end: editor.trim_end,
+                cuts: editor.cuts.clone(),
+            });
         }
     } else {
         pause_audio(editor);
@@ -1149,7 +1212,10 @@ fn seek_audio(editor: &EditorState, target: f64) {
     if editor.playing
         && let Some(audio) = &editor.audio
     {
-        audio.send(AudioCommand::Seek(target));
+        audio.send(AudioCommand::Seek {
+            at: target,
+            cuts: editor.cuts.clone(),
+        });
     }
 }
 
@@ -1169,14 +1235,23 @@ fn audio_loop(path: PathBuf, commands: std::sync::mpsc::Receiver<AudioCommand>) 
     let mut output: Option<media::AudioOutput> = None;
     let mut decoder: Option<VideoDecoder> = None;
     let mut playing = false;
+    let mut cuts: Vec<crate::domain::edit::Cut> = Vec::new();
+    let mut end = f64::INFINITY;
     loop {
         loop {
             match commands.try_recv() {
-                Ok(AudioCommand::Play(at)) => {
+                Ok(AudioCommand::Play {
+                    at,
+                    end: stop,
+                    cuts: new_cuts,
+                }) => {
+                    cuts = new_cuts;
+                    end = stop;
                     decoder = open_audio_at(&path, at);
                     playing = true;
                 }
-                Ok(AudioCommand::Seek(at)) => {
+                Ok(AudioCommand::Seek { at, cuts: new_cuts }) => {
+                    cuts = new_cuts;
                     if playing {
                         decoder = open_audio_at(&path, at);
                     }
@@ -1204,7 +1279,16 @@ fn audio_loop(path: PathBuf, commands: std::sync::mpsc::Receiver<AudioCommand>) 
             continue;
         };
         match current.next_audio() {
-            Ok(Some((_, bytes))) => {
+            Ok(Some((timestamp, bytes))) => {
+                let seconds = timestamp.as_secs_f64();
+                if seconds > end {
+                    playing = false;
+                    continue;
+                }
+                // Los tramos cortados tampoco suenan en la vista previa.
+                if crate::domain::edit::mapped_time(seconds, &cuts).is_none() {
+                    continue;
+                }
                 if device.write(&bytes).is_err() {
                     playing = false;
                 }
@@ -1251,6 +1335,24 @@ fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64) {
         Some(TimelineDrag::ResizeEnd(index)) => {
             if let Some(timed) = editor.strokes.get_mut(index) {
                 timed.end = seconds.clamp(timed.start + 0.2, duration);
+            }
+        }
+        Some(TimelineDrag::MoveCut(index, offset)) => {
+            if let Some(cut) = editor.cuts.get_mut(index) {
+                let length = (cut.end - cut.start).max(0.2);
+                let start = (seconds - offset).clamp(0.0, (duration - length).max(0.0));
+                cut.start = start;
+                cut.end = start + length;
+            }
+        }
+        Some(TimelineDrag::ResizeCutStart(index)) => {
+            if let Some(cut) = editor.cuts.get_mut(index) {
+                cut.start = seconds.clamp(0.0, cut.end - 0.2);
+            }
+        }
+        Some(TimelineDrag::ResizeCutEnd(index)) => {
+            if let Some(cut) = editor.cuts.get_mut(index) {
+                cut.end = seconds.clamp(cut.start + 0.2, duration);
             }
         }
         None => {}
