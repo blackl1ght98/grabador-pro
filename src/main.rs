@@ -134,6 +134,39 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    if let Some(position) = args.iter().position(|a| a == "--audio-test") {
+        let path = args
+            .get(position + 1)
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        match (
+            platform::media::AudioOutput::open(),
+            platform::media::VideoDecoder::open_audio(&path),
+        ) {
+            (Ok(output), Ok(mut decoder)) => {
+                let mut written = 0usize;
+                let mut errors = 0;
+                for _ in 0..10 {
+                    match decoder.next_audio() {
+                        Ok(Some((_, bytes))) => match output.write(&bytes) {
+                            Ok(()) => written += bytes.len(),
+                            Err(_) => errors += 1,
+                        },
+                        Ok(None) => break,
+                        Err(_) => {
+                            errors += 1;
+                            break;
+                        }
+                    }
+                }
+                println!("Audio escrito: {written} bytes · errores: {errors}");
+            }
+            (Err(error), _) => println!("ERROR salida: {error:#}"),
+            (_, Err(error)) => println!("ERROR entrada: {error:#}"),
+        }
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--list-windows") {
         for entry in platform::window_catalog::list() {
             println!("{}", entry.title);

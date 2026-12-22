@@ -89,6 +89,47 @@ pub struct VideoDecoder {
 }
 
 impl VideoDecoder {
+    /// Abre la grabación solo para leer su audio.
+    pub fn open_audio(path: &Path) -> Result<Self> {
+        let decoder = Self::open(path)?;
+        unsafe {
+            let _ = decoder
+                .reader
+                .SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, false);
+        }
+        Ok(decoder)
+    }
+
+    /// Siguiente bloque de audio PCM; None al terminar.
+    pub fn next_audio(&mut self) -> Result<Option<(Duration, Vec<u8>)>> {
+        unsafe {
+            loop {
+                let mut flags = 0u32;
+                let mut timestamp = 0i64;
+                let mut sample: Option<IMFSample> = None;
+                let mut stream = 0u32;
+                self.reader.ReadSample(
+                    MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                    0,
+                    Some(&mut stream as *mut u32),
+                    Some(&mut flags as *mut u32),
+                    Some(&mut timestamp as *mut i64),
+                    Some(&mut sample as *mut Option<IMFSample>),
+                )?;
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return Ok(None);
+                }
+                let Some(sample) = sample else { continue };
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let mut data = std::ptr::null_mut();
+                let mut length = 0u32;
+                buffer.Lock(&mut data, None, Some(&mut length as *mut u32))?;
+                let bytes = std::slice::from_raw_parts(data, length as usize).to_vec();
+                buffer.Unlock()?;
+                return Ok(Some((Duration::from_nanos(timestamp as u64 * 100), bytes)));
+            }
+        }
+    }
     pub fn open(path: &Path) -> Result<Self> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -360,4 +401,77 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
     std::fs::rename(&temp, &options.output)?;
     options.progress.store(100, Ordering::Relaxed);
     Ok(options.output)
+}
+
+/// Salida de audio del sistema para la vista previa del editor.
+pub struct AudioOutput {
+    client: wasapi::AudioClient,
+    render: wasapi::AudioRenderClient,
+}
+
+impl AudioOutput {
+    pub fn open() -> Result<Self> {
+        wasapi::initialize_mta()
+            .ok()
+            .map_err(|error| anyhow!("COM: {error}"))?;
+        let enumerator = wasapi::DeviceEnumerator::new().map_err(|error| anyhow!("{error}"))?;
+        let device = enumerator
+            .get_default_device(wasapi::Direction::Render)
+            .map_err(|error| anyhow!("No hay dispositivo de salida: {error}"))?;
+        let mut client = device
+            .get_iaudioclient()
+            .map_err(|error| anyhow!("{error}"))?;
+        let format = wasapi::WaveFormat::new(16, 16, wasapi::SampleType::Int, 48_000, 2, None);
+        let (_, min_period) = client
+            .get_device_period()
+            .map_err(|error| anyhow!("{error}"))?;
+        client
+            .initialize_client(
+                &format,
+                wasapi::Direction::Render,
+                wasapi::StreamMode::PollingShared {
+                    autoconvert: true,
+                    buffer_duration_hns: min_period,
+                },
+                None,
+            )
+            .map_err(|error| anyhow!("No se pudo abrir la salida de audio: {error}"))?;
+        let render = client
+            .get_audiorenderclient()
+            .map_err(|error| anyhow!("{error}"))?;
+        client
+            .start_stream()
+            .map_err(|error| anyhow!("No se pudo iniciar el audio: {error}"))?;
+        Ok(Self { client, render })
+    }
+
+    /// Escribe PCM 16 bits estéreo esperando hueco en el búfer.
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let space = self
+                .client
+                .get_available_space_in_frames()
+                .map_err(|error| anyhow!("{error}"))? as usize;
+            if space == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let frames = (space * 4).min(rest.len()) & !3;
+            if frames == 0 {
+                break;
+            }
+            self.render
+                .write_to_device(&rest[..frames], None)
+                .map_err(|error| anyhow!("{error}"))?;
+            rest = &rest[frames..];
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AudioOutput {
+    fn drop(&mut self) {
+        let _ = self.client.stop_stream();
+    }
 }

@@ -49,6 +49,7 @@ pub(super) struct EditorState {
     trim_start: f64,
     trim_end: f64,
     export: Option<ExportJob>,
+    audio: Option<AudioPlayback>,
     exported: Option<PathBuf>,
     error: Option<String>,
 }
@@ -71,6 +72,7 @@ impl EditorState {
             trim_start: 0.0,
             trim_end: 0.0,
             export: None,
+            audio: None,
             exported: None,
             error: None,
         };
@@ -141,8 +143,7 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         )
     });
     if space {
-        editor.playing = !editor.playing;
-        editor.last_tick = Instant::now();
+        toggle_play(editor);
     }
     if undo_key {
         editor.strokes.pop();
@@ -158,6 +159,7 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         advance_to(editor, ui.ctx(), target);
         if editor.playhead >= editor.trim_end {
             editor.playing = false;
+            pause_audio(editor);
         }
     }
     editor.last_tick = Instant::now();
@@ -257,7 +259,9 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
         .info
         .map(|info| info.height as f32 / info.width.max(1) as f32)
         .unwrap_or(9.0 / 16.0);
-    let height = (width * aspect).clamp(180.0, ui.available_height() - 140.0);
+    // Altura fija por proporción: si dependiera del espacio disponible, el
+    // tamaño de la ventana y la vista previa se realimentarían (parpadeo).
+    let height = (width * aspect).clamp(180.0, 520.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     ui.painter()
         .rect_filled(rect, Rounding::same(12.0), Color32::BLACK);
@@ -392,8 +396,7 @@ fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
             "Reproducir"
         };
         if widgets::ghost_button(ui, label, true).clicked() {
-            editor.playing = !editor.playing;
-            editor.last_tick = Instant::now();
+            toggle_play(editor);
             let target = editor.playhead;
             advance_to(editor, ui.ctx(), target);
         }
@@ -585,6 +588,7 @@ fn seek_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
         }
     }
     advance_to(editor, ctx, target);
+    seek_audio(editor, target);
 }
 
 fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
@@ -691,6 +695,133 @@ fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
                     ) * head;
                 painter.line_segment([to, end], style);
             }
+        }
+    }
+}
+
+enum AudioCommand {
+    Play(f64),
+    Seek(f64),
+    Pause,
+    Stop,
+}
+
+/// Reproduce el audio de la grabación mientras se ve la vista previa.
+struct AudioPlayback {
+    commands: std::sync::mpsc::Sender<AudioCommand>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AudioPlayback {
+    fn start(path: PathBuf) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || audio_loop(path, receiver));
+        Self {
+            commands: sender,
+            thread: Some(thread),
+        }
+    }
+
+    fn send(&self, command: AudioCommand) {
+        let _ = self.commands.send(command);
+    }
+}
+
+impl Drop for AudioPlayback {
+    fn drop(&mut self) {
+        let _ = self.commands.send(AudioCommand::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn toggle_play(editor: &mut EditorState) {
+    editor.playing = !editor.playing;
+    editor.last_tick = Instant::now();
+    if editor.playing {
+        if editor.audio.is_none() {
+            editor.audio = Some(AudioPlayback::start(editor.path.clone()));
+        }
+        if let Some(audio) = &editor.audio {
+            audio.send(AudioCommand::Play(editor.playhead));
+        }
+    } else {
+        pause_audio(editor);
+    }
+}
+
+fn pause_audio(editor: &EditorState) {
+    if let Some(audio) = &editor.audio {
+        audio.send(AudioCommand::Pause);
+    }
+}
+
+fn seek_audio(editor: &EditorState, target: f64) {
+    if editor.playing
+        && let Some(audio) = &editor.audio
+    {
+        audio.send(AudioCommand::Seek(target));
+    }
+}
+
+/// Abre el decodificador de audio en un instante concreto.
+fn open_audio_at(path: &Path, seconds: f64) -> Option<VideoDecoder> {
+    let mut decoder = VideoDecoder::open_audio(path).ok()?;
+    loop {
+        match decoder.next_audio() {
+            Ok(Some((timestamp, _))) if timestamp.as_secs_f64() < seconds => continue,
+            _ => break,
+        }
+    }
+    Some(decoder)
+}
+
+fn audio_loop(path: PathBuf, commands: std::sync::mpsc::Receiver<AudioCommand>) {
+    let mut output: Option<media::AudioOutput> = None;
+    let mut decoder: Option<VideoDecoder> = None;
+    let mut playing = false;
+    loop {
+        loop {
+            match commands.try_recv() {
+                Ok(AudioCommand::Play(at)) => {
+                    decoder = open_audio_at(&path, at);
+                    playing = true;
+                }
+                Ok(AudioCommand::Seek(at)) => {
+                    if playing {
+                        decoder = open_audio_at(&path, at);
+                    }
+                }
+                Ok(AudioCommand::Pause) => playing = false,
+                Ok(AudioCommand::Stop) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        if !playing {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        if output.is_none() {
+            output = media::AudioOutput::open().ok();
+        }
+        let Some(device) = output.as_ref() else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        let Some(current) = decoder.as_mut() else {
+            playing = false;
+            continue;
+        };
+        match current.next_audio() {
+            Ok(Some((_, bytes))) => {
+                if device.write(&bytes).is_err() {
+                    playing = false;
+                }
+            }
+            Ok(None) | Err(_) => playing = false,
         }
     }
 }
