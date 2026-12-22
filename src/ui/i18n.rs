@@ -277,6 +277,7 @@ fn english(text: &str) -> Option<&'static str> {
             "The updater left error-actualizacion.txt next to the executable."
         }
         "Abrir carpeta del proyecto" => "Open project folder",
+        "Abrir página de descargas" => "Open download page",
         "Registro de diagnóstico" => "Diagnostic log",
         "Abrir registro" => "Open log",
         "Iniciar con Windows" => "Start with Windows",

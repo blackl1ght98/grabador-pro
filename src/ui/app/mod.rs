@@ -510,6 +510,10 @@ impl App {
     /// Descarga la versión nueva y programa el reemplazo al cerrar la app.
     fn install_update(&mut self, release: ReleaseInfo) {
         self.update_state = UpdateState::Downloading;
+        crate::platform::diagnostics::write(format!(
+            "Actualización: descargando {} ({})",
+            release.version, release.tag
+        ));
         let (sender, receiver) = std::sync::mpsc::channel();
         self.update_rx = Some(receiver);
         let updates = self.updates.clone();

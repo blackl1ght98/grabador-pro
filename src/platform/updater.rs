@@ -129,26 +129,55 @@ pub fn download_and_schedule(release: &Release) -> Result<PathBuf, String> {
     let script = staging.join("actualizar-grabador.bat");
     let pid = std::process::id();
     let error_file = directory.join("error-actualizacion.txt");
+    let log_file = std::env::var("PUBLIC")
+        .map(|public| std::path::PathBuf::from(public).join("GrabadorPro-actualizacion.log"))
+        .unwrap_or_else(|_| staging.join("actualizacion.log"));
     let content = format!(
         "@echo off\r\n\
+         setlocal\r\n\
+         set LOG=\"{log}\"\r\n\
+         echo [%date% %time%] Inicio de la actualizacion> %LOG%\r\n\
+         whoami >> %LOG% 2>&1\r\n\
+         echo Esperando a que cierre el PID {pid}...>> %LOG%\r\n\
+         set ESPERAS=0\r\n\
          :esperar\r\n\
          tasklist /FI \"PID eq {pid}\" /NH | find \"{pid}\" >nul\r\n\
-         if not errorlevel 1 (\r\n\
-           ping -n 2 127.0.0.1 >nul\r\n\
-           goto esperar\r\n\
+         if errorlevel 1 goto listo\r\n\
+         set /a ESPERAS+=1\r\n\
+         if %ESPERAS% GEQ 240 (\r\n\
+           echo La aplicacion no se cerro a tiempo.>> %LOG%\r\n\
+           goto error\r\n\
          )\r\n\
-         move /Y \"{nuevo}\" \"{actual}\" >nul\r\n\
-         if errorlevel 1 (\r\n\
-           echo No se pudo reemplazar el ejecutable. > \"{error}\"\r\n\
-         ) else (\r\n\
-           {relanzar}\r\n\
-         )\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
+         goto esperar\r\n\
+         :listo\r\n\
+         echo Reemplazando el ejecutable...>> %LOG%\r\n\
+         set INTENTOS=0\r\n\
+         :mover\r\n\
+         move /Y \"{nuevo}\" \"{actual}\" >> %LOG% 2>&1\r\n\
+         if not errorlevel 1 goto exito\r\n\
+         set /a INTENTOS+=1\r\n\
+         if %INTENTOS% GEQ 5 goto error\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
+         goto mover\r\n\
+         :exito\r\n\
+         echo Actualizado correctamente.>> %LOG%\r\n\
+         {relanzar}\r\n\
+         goto fin\r\n\
+         :error\r\n\
+         echo ERROR: no se pudo actualizar.>> %LOG%\r\n\
+         echo No se pudo actualizar Grabador Pro.> \"{error}\"\r\n\
+         echo.\r\n\
+         echo No se pudo actualizar Grabador Pro. Instala la nueva version desde la pagina de releases.\r\n\
+         pause\r\n\
+         :fin\r\n\
          del \"%~f0\"\r\n",
         pid = pid,
         nuevo = pending.display(),
         actual = current.display(),
         error = error_file.display(),
         relanzar = relaunch,
+        log = log_file.display(),
     );
     fs::write(&script, content)
         .map_err(|error| format!("No se pudo preparar la actualización: {error}"))?;

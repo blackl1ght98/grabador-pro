@@ -802,6 +802,11 @@ impl App {
                             }
                         }
                         ui.add_space(4.0);
+                        if widgets::ghost_button(ui, "Abrir página de descargas", true).clicked() {
+                            let _ = std::process::Command::new("explorer")
+                                .arg("https://github.com/blackl1ght98/grabador-pro/releases/latest")
+                                .spawn();
+                        }
                         if widgets::ghost_button(ui, "Abrir carpeta del proyecto", true).clicked()
                         {
                             let _ = std::process::Command::new("explorer")
