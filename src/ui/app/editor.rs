@@ -412,7 +412,7 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
 /// Línea de tiempo con pistas separadas: anotaciones, cortes y recorte.
 fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration().max(0.1);
-    let row = 24.0;
+    let row = 26.0;
     let ruler = 18.0;
     let labels = 92.0;
     let width = ui.available_width();
@@ -481,9 +481,9 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             editor.selected_cut = None;
             let left = to_x(editor.strokes[index].start);
             let right = to_x(editor.strokes[index].end).max(left + 3.0);
-            if (x - left).abs() < 6.0 {
+            if (x - left).abs() < 8.0 {
                 Some(TimelineDrag::ResizeStart(index))
-            } else if (x - right).abs() < 6.0 {
+            } else if (x - right).abs() < 8.0 {
                 Some(TimelineDrag::ResizeEnd(index))
             } else {
                 Some(TimelineDrag::MoveStroke(index, offset))
@@ -550,9 +550,9 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             if let Some((index, left, right)) = hit {
                 editor.selected_cut = Some(index);
                 editor.selected = None;
-                editor.timeline_drag = if (x - left).abs() < 6.0 {
+                editor.timeline_drag = if (x - left).abs() < 8.0 {
                     Some(TimelineDrag::ResizeCutStart(index))
-                } else if (x - right).abs() < 6.0 {
+                } else if (x - right).abs() < 8.0 {
                     Some(TimelineDrag::ResizeCutEnd(index))
                 } else {
                     Some(TimelineDrag::MoveCut(
@@ -604,12 +604,58 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         }
     }
 
+    // Cursores según lo que hay bajo el puntero.
+    if let Some(position) = strokes_response.hover_pos() {
+        let x = position.x;
+        let mut icon = egui::CursorIcon::Default;
+        for timed in editor.strokes.iter().rev() {
+            let left = to_x(timed.start);
+            let right = to_x(timed.end).max(left + 3.0);
+            if x >= left - 3.0 && x <= right + 3.0 {
+                icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
+                    egui::CursorIcon::ResizeHorizontal
+                } else {
+                    egui::CursorIcon::Grab
+                };
+                break;
+            }
+        }
+        ui.ctx().set_cursor_icon(icon);
+    }
+    if let Some(position) = cuts_response.hover_pos() {
+        let x = position.x;
+        let mut icon = if editor.cut_mode {
+            egui::CursorIcon::Crosshair
+        } else {
+            egui::CursorIcon::Default
+        };
+        if !editor.cut_mode {
+            for cut in editor.cuts.iter().rev() {
+                let left = to_x(cut.start);
+                let right = to_x(cut.end).max(left + 3.0);
+                if x >= left - 3.0 && x <= right + 3.0 {
+                    icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
+                        egui::CursorIcon::ResizeHorizontal
+                    } else {
+                        egui::CursorIcon::Grab
+                    };
+                    break;
+                }
+            }
+        }
+        ui.ctx().set_cursor_icon(icon);
+    }
+    if trim_response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+
     // ----- Dibujo -----
-    let painter = ui.painter();
+    // Recortado a la zona de pistas: al hacer zoom nada se sale de su sitio.
+    let painter = ui.painter().with_clip_rect(area);
     for (index, label) in ["Anotaciones", "Cortes", "Recorte"].iter().enumerate() {
         let band = lane(index);
         painter.rect_filled(band, Rounding::same(4.0), theme::card());
-        painter.text(
+        ui.painter().text(
             egui::pos2(rect.left(), band.center().y),
             Align2::LEFT_CENTER,
             i18n::t(label),
@@ -680,6 +726,16 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 PaintStroke::new(1.0_f32, theme::text()),
             );
         }
+        for x in [block.left(), block.right()] {
+            painter.rect_filled(
+                Rect::from_center_size(
+                    egui::pos2(x, block.center().y),
+                    egui::vec2(3.0, block.height()),
+                ),
+                Rounding::same(1.0),
+                theme::text(),
+            );
+        }
     }
 
     // Cortes.
@@ -695,6 +751,16 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 band,
                 Rounding::same(3.0),
                 PaintStroke::new(1.0_f32, theme::rec()),
+            );
+        }
+        for x in [band.left(), band.right()] {
+            painter.rect_filled(
+                Rect::from_center_size(
+                    egui::pos2(x, band.center().y),
+                    egui::vec2(3.0, band.height()),
+                ),
+                Rounding::same(1.0),
+                theme::rec(),
             );
         }
     }
@@ -792,7 +858,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
             ui.add_space(4.0);
             let end = timed.end;
             ui.horizontal(|ui| {
-                ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
+                field_label(ui, "Inicio");
                 ui.add(
                     egui::DragValue::new(&mut timed.start)
                         .speed(0.1)
@@ -802,7 +868,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
             });
             let start = timed.start;
             ui.horizontal(|ui| {
-                ui.label(i18n::rich_text("Fin").size(11.0).color(theme::muted()));
+                field_label(ui, "Fin");
                 ui.add(
                     egui::DragValue::new(&mut timed.end)
                         .speed(0.1)
@@ -826,7 +892,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
             ui.add_space(4.0);
             let end = cut.end;
             ui.horizontal(|ui| {
-                ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
+                field_label(ui, "Inicio");
                 ui.add(
                     egui::DragValue::new(&mut cut.start)
                         .speed(0.1)
@@ -836,7 +902,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
             });
             let start = cut.start;
             ui.horizontal(|ui| {
-                ui.label(i18n::rich_text("Fin").size(11.0).color(theme::muted()));
+                field_label(ui, "Fin");
                 ui.add(
                     egui::DragValue::new(&mut cut.end)
                         .speed(0.1)
@@ -933,7 +999,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
     widgets::section_title(ui, "Recorte");
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
+        field_label(ui, "Inicio");
         ui.add(
             egui::DragValue::new(&mut editor.trim_start)
                 .speed(0.1)
@@ -941,7 +1007,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
                 .suffix(" s"),
         );
         ui.add_space(4.0);
-        ui.label(i18n::rich_text("Fin").size(11.0).color(theme::muted()));
+        field_label(ui, "Fin");
         ui.add(
             egui::DragValue::new(&mut editor.trim_end)
                 .speed(0.1)
@@ -1381,4 +1447,12 @@ fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64) {
         }
         None => {}
     }
+}
+
+/// Etiqueta de campo con ancho fijo: los controles quedan alineados.
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.add_sized(
+        [38.0, 18.0],
+        egui::Label::new(i18n::rich_text(text).size(11.0).color(theme::muted())),
+    );
 }

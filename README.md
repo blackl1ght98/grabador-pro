@@ -86,9 +86,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.11.4.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.12.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.11.4.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.12.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.
