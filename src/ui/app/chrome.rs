@@ -57,34 +57,6 @@ impl App {
                     }
                 });
 
-                ui.menu_button(i18n::t("Captura"), |ui| {
-                    let recording = matches!(self.phase, Phase::Recording { .. });
-                    let (label, capture_action) = match &self.phase {
-                        Phase::Recording { .. } => (i18n::t("Detener grabación"), Action::Stop),
-                        Phase::Countdown { .. } => {
-                            (i18n::t("Cancelar cuenta atrás"), Action::CancelCountdown)
-                        }
-                        _ => (i18n::t("Grabar pantalla"), Action::Start),
-                    };
-                    if ui.button(label).clicked() {
-                        *action = Some(capture_action);
-                        ui.close_menu();
-                    }
-                    if recording && ui.button(i18n::t("Pausar / reanudar")).clicked() {
-                        *action = Some(Action::TogglePause);
-                        ui.close_menu();
-                    }
-                    if ui.button(i18n::t("Captura instantánea")).clicked() {
-                        *action = Some(Action::Screenshot);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button(i18n::t("Elegir zona…")).clicked() {
-                        *action = Some(Action::StartRegionPicker);
-                        ui.close_menu();
-                    }
-                });
-
                 ui.menu_button(i18n::t("Herramientas"), |ui| {
                     if ui.button(i18n::t("Ajustes")).clicked() {
                         *action = Some(Action::OpenSettings);

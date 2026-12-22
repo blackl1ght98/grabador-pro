@@ -223,7 +223,6 @@ enum Action {
     OpenSettings,
     OpenSettingsTab(SettingsTab),
     OpenAbout,
-    Screenshot,
     CheckUpdates,
     OpenLog,
     OpenDownloads,
@@ -848,7 +847,6 @@ impl App {
                 self.settings_tab = tab;
             }
             Some(Action::OpenAbout) => self.about_open = true,
-            Some(Action::Screenshot) => self.capture_screenshot(),
             Some(Action::CheckUpdates) => {
                 self.settings_open = true;
                 self.settings_tab = SettingsTab::Actualizaciones;
