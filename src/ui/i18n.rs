@@ -141,6 +141,12 @@ fn english(text: &str) -> Option<&'static str> {
             "Shortcuts: Space play/pause · F8 undo · F9 export."
         }
         "Trazos" => "Strokes",
+        "Todo" => "All",
+        "Abrir vídeo…" => "Open video…",
+        "Abrir última grabación" => "Open last recording",
+        "Arrastra los trazos y los extremos del recorte." => {
+            "Drag the strokes and the trim handles."
+        }
         "Resaltar clics" => "Highlight clicks",
         "Dibuja un anillo al hacer clic durante la grabación." => {
             "Draws a ring on each click while recording."

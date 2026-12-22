@@ -46,7 +46,7 @@ oscuro y claro.
 - Las opciones de captura (pantalla, área, fps y calidad) están en el panel
   principal; el resto de ajustes, en la ventana engranaje, con pestañas:
   General, Audio, Atajos, Historial, Acerca de y Actualizaciones.
-- **Barra de menús** (Archivo, Herramientas, Ver y Ayuda): las
+- **Barra de menús** (Archivo, Editor, Herramientas, Ver y Ayuda): las
   acciones habituales (grabar, captura PNG, carpeta de salida, tema, idioma,
   registro, salir) viven fuera de Ajustes, que queda solo para configuración.
 - Tema oscuro o claro e interfaz en español o inglés, con cambio inmediato.
@@ -86,9 +86,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.9.0.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.9.1.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.9.0.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.9.1.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

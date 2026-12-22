@@ -62,6 +62,42 @@ impl App {
                     }
                 });
 
+                ui.menu_button(i18n::t("Editor"), |ui| {
+                    if ui.button(i18n::t("Abrir vídeo…")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Vídeo MP4", &["mp4"])
+                            .set_directory(&self.output_dir)
+                            .pick_file()
+                        {
+                            self.open_editor(&path);
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Abrir última grabación")).clicked() {
+                        let last = std::fs::read_dir(&self.output_dir)
+                            .ok()
+                            .and_then(|entries| {
+                                entries
+                                    .flatten()
+                                    .map(|entry| entry.path())
+                                    .filter(|path| {
+                                        path.extension().is_some_and(|ext| {
+                                            ext.to_string_lossy().eq_ignore_ascii_case("mp4")
+                                        })
+                                    })
+                                    .max_by_key(|path| {
+                                        std::fs::metadata(path)
+                                            .and_then(|metadata| metadata.modified())
+                                            .ok()
+                                    })
+                            });
+                        if let Some(path) = last {
+                            self.open_editor(&path);
+                        }
+                        ui.close_menu();
+                    }
+                });
+
                 ui.menu_button(i18n::t("Herramientas"), |ui| {
                     if ui.button(i18n::t("Ajustes")).clicked() {
                         *action = Some(Action::OpenSettings);

@@ -58,6 +58,9 @@ pub(super) struct EditorState {
     current: Option<Stroke>,
     trim_start: f64,
     trim_end: f64,
+    /// Zoom de la línea de tiempo (1 = todo el vídeo) y desplazamiento.
+    zoom: f64,
+    view_start: f64,
     /// Trazo seleccionado en la línea de tiempo o la lista.
     selected: Option<usize>,
     /// Qué se está arrastrando en la línea de tiempo.
@@ -85,6 +88,8 @@ impl EditorState {
             current: None,
             trim_start: 0.0,
             trim_end: 0.0,
+            zoom: 1.0,
+            view_start: 0.0,
             selected: None,
             timeline_drag: None,
             export: None,
@@ -178,6 +183,12 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         let target = (editor.playhead + delta).min(editor.trim_end);
         editor.playhead = target;
         advance_to(editor, ui.ctx(), target);
+        // La vista sigue al cabezal cuando sale del tramo visible.
+        let span = editor.duration().max(0.1) / editor.zoom;
+        if editor.playhead < editor.view_start || editor.playhead > editor.view_start + span {
+            editor.view_start =
+                (editor.playhead - span * 0.2).clamp(0.0, (editor.duration() - span).max(0.0));
+        }
         if editor.playhead >= editor.trim_end {
             editor.playing = false;
             pause_audio(editor);
@@ -252,7 +263,9 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
                 preview_area(editor, ui);
                 ui.add_space(8.0);
                 timeline(editor, ui);
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                zoom_controls(editor, ui);
+                ui.add_space(4.0);
                 playback_controls(editor, ui);
             },
         );
@@ -367,9 +380,13 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration().max(0.1);
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click_and_drag());
-    let to_x = |seconds: f64| rect.left() + (seconds / duration) as f32 * rect.width();
-    let from_x =
-        |x: f32| (((x - rect.left()) / rect.width()) as f64 * duration).clamp(0.0, duration);
+    let span = duration / editor.zoom;
+    editor.view_start = editor.view_start.clamp(0.0, (duration - span).max(0.0));
+    let view_start = editor.view_start;
+    let to_x = |seconds: f64| rect.left() + ((seconds - view_start) / span) as f32 * rect.width();
+    let from_x = |x: f32| {
+        (view_start + ((x - rect.left()) / rect.width()) as f64 * span).clamp(0.0, duration)
+    };
 
     // --- Interacción: elegir qué se arrastra ---
     if let Some(position) = response.interact_pointer_pos() {
@@ -457,7 +474,7 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
     }
 
     // --- Dibujo ---
-    let painter = ui.painter();
+    let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, Rounding::same(8.0), theme::ink());
     let trim = Rect::from_min_max(
         egui::pos2(to_x(editor.trim_start), rect.top()),
@@ -1002,4 +1019,45 @@ fn audio_loop(path: PathBuf, commands: std::sync::mpsc::Receiver<AudioCommand>) 
             Ok(None) | Err(_) => playing = false,
         }
     }
+}
+
+/// Controles de zoom de la línea de tiempo.
+fn zoom_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        if widgets::ghost_button(ui, "−", true).clicked() {
+            zoom_by(editor, 0.5);
+        }
+        ui.label(
+            i18n::rich_text(format!("{:.1}×", editor.zoom))
+                .font(FontId::monospace(10.5))
+                .color(theme::muted()),
+        );
+        if widgets::ghost_button(ui, "+", true).clicked() {
+            zoom_by(editor, 2.0);
+        }
+        if widgets::ghost_button(ui, "Todo", true).clicked() {
+            editor.zoom = 1.0;
+            editor.view_start = 0.0;
+        }
+        ui.label(
+            i18n::rich_text("Arrastra los trazos y los extremos del recorte.")
+                .size(10.0)
+                .color(theme::dim()),
+        );
+    });
+}
+
+fn zoom_by(editor: &mut EditorState, factor: f64) {
+    let duration = editor.duration().max(0.1);
+    let old_span = duration / editor.zoom;
+    let anchor = if editor.playhead >= editor.view_start
+        && editor.playhead <= editor.view_start + old_span
+    {
+        (editor.playhead - editor.view_start) / old_span
+    } else {
+        0.5
+    };
+    editor.zoom = (editor.zoom * factor).clamp(1.0, 16.0);
+    let span = duration / editor.zoom;
+    editor.view_start = (editor.playhead - anchor * span).clamp(0.0, (duration - span).max(0.0));
 }

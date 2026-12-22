@@ -598,7 +598,6 @@ impl App {
                             );
                         }
                         let mut remove_index = None;
-                        let mut edit_path: Option<PathBuf> = None;
                         // Se aparta la lista para poder usar `self` dentro del bucle.
                         let history = std::mem::take(&mut self.history);
                         for (index, item) in history.iter().enumerate() {
@@ -665,19 +664,12 @@ impl App {
                                         if widgets::ghost_button(ui, "Borrar", true).clicked() {
                                             remove_index = Some(index);
                                         }
-                                        if widgets::ghost_button(ui, "Editar", true).clicked() {
-                                            edit_path = Some(item.path.clone());
-                                        }
                                     });
                                 });
                             });
                             widgets::hairline(ui);
                         }
                         self.history = history;
-                        if let Some(path) = edit_path {
-                            self.open_editor(&path);
-                            self.settings_open = false;
-                        }
                         if let Some(index) = remove_index {
                             let path = self.history[index].path.clone();
                             let stem = path
