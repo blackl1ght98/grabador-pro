@@ -79,6 +79,25 @@ fn main() -> eframe::Result {
                                 image::ColorType::Rgba8,
                             );
                             println!("PNG: {}", png.display());
+                            match decoder.seek(std::time::Duration::from_secs(1)) {
+                                Ok(()) => loop {
+                                    match decoder.next_sample() {
+                                        Ok(platform::media::Sample::Video(frame)) => {
+                                            println!(
+                                                "Tras buscar 1 s: fotograma en {:?}",
+                                                frame.timestamp
+                                            );
+                                            break;
+                                        }
+                                        Ok(platform::media::Sample::Audio { .. }) => continue,
+                                        _ => {
+                                            println!("Sin fotograma tras buscar");
+                                            break;
+                                        }
+                                    }
+                                },
+                                Err(error) => println!("ERROR al buscar: {error}"),
+                            }
                             break;
                         }
                         Ok(platform::media::Sample::Audio { timestamp, bytes }) => {

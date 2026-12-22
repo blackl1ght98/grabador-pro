@@ -206,13 +206,20 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
                 (editor.playhead - span * 0.2).clamp(0.0, (editor.duration() - span).max(0.0));
         }
         // Durante la reproducción se saltan los tramos cortados.
-        for cut in &editor.cuts {
-            if cut.contains(editor.playhead) {
-                editor.playhead = cut.end;
-                let target = editor.playhead;
-                advance_to(editor, ui.ctx(), target);
-                break;
+        if let Some(cut_end) = editor
+            .cuts
+            .iter()
+            .find(|cut| cut.contains(editor.playhead))
+            .map(|cut| cut.end)
+        {
+            editor.playhead = cut_end;
+            if let Some(decoder) = editor.decoder.as_mut() {
+                // Búsqueda directa: no se decodifica todo el corte.
+                let _ = decoder.seek(Duration::from_secs_f64(cut_end));
+                editor.frame_time = cut_end - 0.001;
             }
+            let target = editor.playhead;
+            advance_to(editor, ui.ctx(), target);
         }
         if editor.playhead >= editor.trim_end {
             editor.playing = false;
@@ -1024,6 +1031,13 @@ fn seek_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
                 editor.error = Some(format!("{error:#}"));
                 return;
             }
+        }
+    } else if target - editor.frame_time > 1.0 {
+        // Salto largo hacia delante: se busca en el decodificador en vez de
+        // decodificar todos los fotogramas intermedios.
+        if let Some(decoder) = editor.decoder.as_mut() {
+            let _ = decoder.seek(Duration::from_secs_f64(target));
+            editor.frame_time = target - 0.001;
         }
     }
     advance_to(editor, ctx, target);

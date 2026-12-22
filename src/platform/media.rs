@@ -228,6 +228,18 @@ impl VideoDecoder {
         }
     }
 
+    /// Salta a un instante del vídeo (búsqueda real del decodificador).
+    pub fn seek(&mut self, position: Duration) -> Result<()> {
+        let ticks = (position.as_nanos() / 100) as i64;
+        let variant = windows::core::PROPVARIANT::from(ticks);
+        // GUID nulo = posición en unidades de 100 ns.
+        let format = windows::core::GUID::from_u128(0);
+        unsafe {
+            self.reader.SetCurrentPosition(&format, &variant)?;
+        }
+        Ok(())
+    }
+
     /// Siguiente muestra en orden; `Sample::End` al terminar.
     pub fn next_sample(&mut self) -> Result<Sample> {
         unsafe {
