@@ -22,6 +22,8 @@ pub struct RecordingRequest {
     pub max_bytes: Option<u64>,
     /// Supresión de ruido del micrófono.
     pub noise_suppression: bool,
+    /// Dibuja un anillo al hacer clic.
+    pub highlight_clicks: bool,
 }
 
 /// Miniatura RGBA lista para mostrar en la interfaz.

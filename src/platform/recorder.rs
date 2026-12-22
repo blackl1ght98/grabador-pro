@@ -45,7 +45,16 @@ use crate::{
     },
 };
 
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
+use windows_sys::Win32::{
+    Foundation::{BOOL, LPARAM, POINT, RECT, TRUE},
+    Graphics::Gdi::{
+        ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    },
+    UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+        WindowsAndMessaging::{GetCursorPos, IsIconic, SW_RESTORE, ShowWindow},
+    },
+};
 
 /// Ancho máximo de la miniatura que se muestra en la vista previa.
 const PREVIEW_WIDTH: usize = 420;
@@ -93,6 +102,8 @@ pub struct RecorderConfig {
     pub microphone_device: Option<String>,
     /// Supresión de ruido del micrófono.
     pub noise_suppression: bool,
+    /// Dibuja un anillo al hacer clic durante la grabación.
+    pub highlight_clicks: bool,
 }
 
 /// Estado compartido entre la interfaz, el hilo de captura y el de audio.
@@ -130,6 +141,14 @@ pub struct Shared {
     pub bitrate: u32,
     pub screenshot_mode: bool,
     pub preview_interval: Duration,
+    /// Dibuja un anillo en cada clic.
+    pub highlight_clicks: bool,
+    /// Origen de la captura en coordenadas de pantalla.
+    pub capture_origin: (i32, i32),
+    /// Clics detectados: instante y posición de pantalla.
+    pub clicks: Mutex<Vec<(Instant, (i32, i32))>>,
+    /// Anillos realmente pintados (diagnóstico).
+    pub painted_clicks: AtomicU64,
 }
 
 impl Shared {
@@ -227,6 +246,28 @@ fn flip_rows(data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
 }
 
 impl CaptureHandler {
+    /// Dibuja los anillos de los clics recientes sobre el búfer actual.
+    fn paint_clicks(&mut self, width: u32, height: u32) {
+        if !self.shared.highlight_clicks {
+            return;
+        }
+        let clicks = self.shared.clicks.lock().unwrap();
+        let recent = clicks
+            .iter()
+            .filter(|(when, _)| when.elapsed() < Duration::from_millis(500))
+            .count();
+        self.shared
+            .painted_clicks
+            .fetch_add(recent as u64, Ordering::Relaxed);
+        draw_clicks(
+            &mut self.flip_buffer,
+            width,
+            height,
+            self.shared.capture_origin,
+            clicks.as_slice(),
+        );
+    }
+
     /// Cierra el encoder y detiene la captura. Se usa tanto al parar como
     /// ante un error irrecuperable.
     fn finalize(&self, capture_control: InternalCaptureControl) {
@@ -380,6 +421,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 publish_preview(&self.shared, data, width as usize, height as usize);
             }
             flip_rows(data, width, height, &mut self.flip_buffer);
+            self.paint_clicks(width, height);
 
             let mut slot = self.shared.encoder.lock().unwrap();
             if let Some(encoder) = slot.as_mut()
@@ -395,7 +437,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             }
         } else {
             let shift = self.shared.pause_shift_100ns();
-            if shift > 0 {
+            if shift > 0 || self.shared.highlight_clicks {
                 // Después de una pausa el video se corta igual que el audio:
                 // el timestamp se desplaza y se envía por la ruta de búfer,
                 // que permite fijarlo.
@@ -421,6 +463,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                     publish_preview(&self.shared, data, width as usize, height as usize);
                 }
                 flip_rows(data, width, height, &mut self.flip_buffer);
+                self.paint_clicks(width, height);
 
                 let mut slot = self.shared.encoder.lock().unwrap();
                 if let Some(encoder) = slot.as_mut()
@@ -469,6 +512,7 @@ pub struct Recorder {
     capture_thread: Option<JoinHandle<()>>,
     audio_thread: Option<JoinHandle<()>>,
     watchdog_thread: Option<JoinHandle<()>>,
+    click_thread: Option<JoinHandle<()>>,
 }
 
 impl Recorder {
@@ -506,6 +550,21 @@ impl Recorder {
             None
         } else {
             config.region.map(|region| region.clamp_to(width, height))
+        };
+        // Origen de lo capturado en coordenadas de pantalla (para dibujar los
+        // clics en el sitio correcto).
+        let capture_origin = if let Some(window) = &window {
+            let mut point = POINT { x: 0, y: 0 };
+            unsafe { ClientToScreen(window.as_raw_hwnd() as _, &mut point) };
+            (point.x, point.y)
+        } else {
+            let (origin_x, origin_y) = monitor_rect(config.monitor_index)
+                .map(|(x, y, _, _)| (x, y))
+                .unwrap_or((0, 0));
+            match region {
+                Some(region) => (origin_x + region.x as i32, origin_y + region.y as i32),
+                None => (origin_x, origin_y),
+            }
         };
         let temp_path = if config.screenshot_mode {
             config.output_path.clone()
@@ -549,6 +608,10 @@ impl Recorder {
             } else {
                 PREVIEW_INTERVAL
             },
+            highlight_clicks: config.highlight_clicks && !config.screenshot_mode,
+            capture_origin,
+            clicks: Mutex::new(Vec::new()),
+            painted_clicks: AtomicU64::new(0),
         });
 
         diag!(
@@ -586,6 +649,37 @@ impl Recorder {
                     shared.capture_alive.store(false, Ordering::Relaxed);
                 })
                 .map_err(|e| anyhow!("No se pudo iniciar el hilo de captura: {e}"))?
+        };
+
+        // Detector de clics para el resaltado (sondeo ligero del botón izquierdo).
+        let click_thread = if shared.highlight_clicks {
+            let shared = shared.clone();
+            Some(
+                thread::Builder::new()
+                    .name("grabador-clics".into())
+                    .spawn(move || {
+                        let mut was_down = false;
+                        while !shared.stop.load(Ordering::Relaxed) {
+                            let down = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0;
+                            if down && !was_down {
+                                let mut point = POINT { x: 0, y: 0 };
+                                if unsafe { GetCursorPos(&mut point) } != 0 {
+                                    let mut clicks = shared.clicks.lock().unwrap();
+                                    clicks.push((Instant::now(), (point.x, point.y)));
+                                    if clicks.len() > 32 {
+                                        let extra = clicks.len() - 32;
+                                        clicks.drain(..extra);
+                                    }
+                                }
+                            }
+                            was_down = down;
+                            thread::sleep(Duration::from_millis(8));
+                        }
+                    })
+                    .map_err(|error| anyhow!("No se pudo iniciar el detector de clics: {error}"))?,
+            )
+        } else {
+            None
         };
 
         let audio_thread = if config.capture_audio && !config.screenshot_mode {
@@ -638,6 +732,7 @@ impl Recorder {
             capture_thread: Some(capture_thread),
             audio_thread,
             watchdog_thread,
+            click_thread,
         })
     }
 
@@ -659,6 +754,9 @@ impl Recorder {
             let _ = thread.join();
         }
         if let Some(thread) = self.capture_thread.take() {
+            let _ = thread.join();
+        }
+        if let Some(thread) = self.click_thread.take() {
             let _ = thread.join();
         }
         if let Some(thread) = self.audio_thread.take() {
@@ -817,6 +915,7 @@ impl Recorder {
             capture_microphone: false,
             microphone_device: None,
             noise_suppression: false,
+            highlight_clicks: false,
         })
     }
 }
@@ -839,6 +938,7 @@ impl From<&RecordingRequest> for RecorderConfig {
             capture_microphone: request.capture_microphone,
             microphone_device: request.microphone_device.clone(),
             noise_suppression: request.noise_suppression,
+            highlight_clicks: request.highlight_clicks,
         }
     }
 }
@@ -924,5 +1024,131 @@ impl RecordingHandle for Recorder {
 
     fn finish(self: Box<Self>) -> Result<(PathBuf, Option<String>)> {
         (*self).wait()
+    }
+}
+
+/// Rectángulo (x, y, ancho, alto) del monitor indicado, en coordenadas de pantalla.
+fn monitor_rect(index: usize) -> Option<(i32, i32, i32, i32)> {
+    unsafe extern "system" fn callback(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = unsafe { &mut *(data as *mut Vec<(i32, i32, i32, i32)>) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(hmonitor, &mut info) } != 0 {
+            list.push((
+                info.rcMonitor.left,
+                info.rcMonitor.top,
+                info.rcMonitor.right - info.rcMonitor.left,
+                info.rcMonitor.bottom - info.rcMonitor.top,
+            ));
+        }
+        TRUE
+    }
+
+    let mut list: Vec<(i32, i32, i32, i32)> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(callback),
+            &mut list as *mut _ as LPARAM,
+        );
+    }
+    list.get(index).copied()
+}
+
+/// Pinta anillos expansivos en los clics de los últimos 500 ms.
+fn draw_clicks(
+    buffer: &mut [u8],
+    width: u32,
+    height: u32,
+    origin: (i32, i32),
+    clicks: &[(Instant, (i32, i32))],
+) {
+    const LIFETIME: Duration = Duration::from_millis(500);
+    const COLOR: [u8; 3] = [255, 70, 84];
+    let now = Instant::now();
+    for (when, (x, y)) in clicks {
+        let elapsed = now.saturating_duration_since(*when);
+        if elapsed > LIFETIME {
+            continue;
+        }
+        let local_x = *x - origin.0;
+        let local_y = *y - origin.1;
+        if local_x < 0 || local_y < 0 || local_x >= width as i32 || local_y >= height as i32 {
+            continue;
+        }
+        let progress = elapsed.as_secs_f32() / LIFETIME.as_secs_f32();
+        let center_x = local_x as f32;
+        // El búfer llega de abajo a arriba.
+        let center_y = (height as i32 - 1 - local_y) as f32;
+        let radius = 8.0 + 34.0 * progress;
+        let thickness = 4.0 - 2.0 * progress;
+        let alpha = (1.0 - progress) * 0.85;
+        let extent = radius + thickness + 1.0;
+        let min_x = ((center_x - extent) as i32).max(0) as u32;
+        let max_x = ((center_x + extent) as i32).min(width as i32 - 1) as u32;
+        let min_y = ((center_y - extent) as i32).max(0) as u32;
+        let max_y = ((center_y + extent) as i32).min(height as i32 - 1) as u32;
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let dx = px as f32 - center_x;
+                let dy = py as f32 - center_y;
+                let distance = (dx * dx + dy * dy).sqrt();
+                if (distance - radius).abs() > thickness {
+                    continue;
+                }
+                let index = ((py * width + px) * 4) as usize;
+                if index + 3 > buffer.len() {
+                    continue;
+                }
+                // El búfer es BGRA: se escribe el color en ese orden.
+                for (channel, value) in COLOR.iter().rev().enumerate() {
+                    let base = buffer[index + channel] as f32;
+                    buffer[index + channel] = (base * (1.0 - alpha) + *value as f32 * alpha) as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dibuja_anillo_de_clic() {
+        let width = 200u32;
+        let height = 120u32;
+        let mut buffer = vec![0u8; (width * height * 4) as usize];
+        // Clic en (100, 60) hace 250 ms: a mitad de vida el anillo es visible.
+        let clicks = [(Instant::now() - Duration::from_millis(250), (100, 60))];
+        draw_clicks(&mut buffer, width, height, (0, 0), &clicks);
+
+        let mut red = 0;
+        for y in 0..height {
+            for x in 0..width {
+                let index = ((y * width + x) * 4) as usize;
+                if buffer[index + 2] > 100 {
+                    red += 1;
+                }
+            }
+        }
+        assert!(red > 50, "píxeles del anillo: {red}");
+
+        // El centro no se pinta: es un anillo, no un disco. La fila está
+        // espejada porque el búfer llega de abajo a arriba.
+        let center = ((height as usize - 1 - 60) * width as usize + 100) * 4;
+        assert_eq!(buffer[center + 2], 0);
+
+        // Un clic viejo ya no se dibuja.
+        let mut old = vec![0u8; (width * height * 4) as usize];
+        let clicks = [(Instant::now() - Duration::from_millis(900), (100, 60))];
+        draw_clicks(&mut old, width, height, (0, 0), &clicks);
+        assert!(old.iter().all(|byte| *byte == 0));
     }
 }

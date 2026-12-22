@@ -321,6 +321,8 @@ pub struct Config {
     pub filename_template: String,
     /// Supresión de ruido del micrófono (puerta + paso alto + normalización).
     pub noise_suppression: bool,
+    /// Dibuja un anillo en cada clic durante la grabación.
+    pub highlight_clicks: bool,
 }
 
 impl Default for Config {
@@ -350,6 +352,7 @@ impl Default for Config {
             countdown_seconds: 3,
             filename_template: "Grabacion {fecha} {hora}".to_owned(),
             noise_suppression: false,
+            highlight_clicks: false,
         }
     }
 }
@@ -426,6 +429,7 @@ impl Config {
                 }
                 "plantilla_nombre" => config.filename_template = value.to_owned(),
                 "suprimir_ruido" => config.noise_suppression = value == "1",
+                "resaltar_clics" => config.highlight_clicks = value == "1",
                 _ => {}
             }
         }
@@ -488,6 +492,10 @@ impl Config {
             "suprimir_ruido={}\n",
             u8::from(self.noise_suppression)
         ));
+        text.push_str(&format!(
+            "resaltar_clics={}\n",
+            u8::from(self.highlight_clicks)
+        ));
         text
     }
 }
@@ -532,6 +540,7 @@ mod tests {
             countdown_seconds: 5,
             filename_template: "Demo {hora}".to_owned(),
             noise_suppression: true,
+            highlight_clicks: true,
         };
         let loaded = Config::from_text(&config.to_text());
         assert_eq!(loaded.shortcut, config.shortcut);
@@ -558,5 +567,6 @@ mod tests {
         assert_eq!(loaded.countdown_seconds, 5);
         assert_eq!(loaded.filename_template, "Demo {hora}");
         assert!(loaded.noise_suppression);
+        assert!(loaded.highlight_clicks);
     }
 }

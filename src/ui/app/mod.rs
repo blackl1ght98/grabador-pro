@@ -162,6 +162,8 @@ pub struct App {
     countdown_seconds: u64,
     filename_template: String,
     noise_suppression: bool,
+    /// Dibuja un anillo en cada clic durante la grabación.
+    highlight_clicks: bool,
     /// Archivos temporales de grabaciones interrumpidas.
     recoverable: Vec<PathBuf>,
     /// Último fotograma de la vista previa, para la miniatura del historial.
@@ -363,6 +365,7 @@ impl App {
             countdown_seconds: config.countdown_seconds,
             filename_template: config.filename_template,
             noise_suppression: config.noise_suppression,
+            highlight_clicks: config.highlight_clicks,
             recoverable: Vec::new(),
             last_preview: None,
             history_textures: std::collections::HashMap::new(),
@@ -424,6 +427,7 @@ impl App {
             countdown_seconds: self.countdown_seconds,
             filename_template: self.filename_template.clone(),
             noise_suppression: self.noise_suppression,
+            highlight_clicks: self.highlight_clicks,
         };
         self.config_repository.save(&config);
     }
@@ -635,6 +639,7 @@ impl App {
                 None
             },
             noise_suppression: self.noise_suppression,
+            highlight_clicks: self.highlight_clicks,
         };
         match RecordingSession::start(self.engine.as_ref(), request) {
             Ok(session) => {

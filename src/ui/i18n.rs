@@ -124,6 +124,10 @@ fn english(text: &str) -> Option<&'static str> {
             "Supports {fecha} and {hora} (or {date} and {time})."
         }
         "Carpeta" => "Folder",
+        "Resaltar clics" => "Highlight clicks",
+        "Dibuja un anillo al hacer clic durante la grabación." => {
+            "Draws a ring on each click while recording."
+        }
         "Cerrar" => "Close",
         "Procesando" => "Processing",
         "Guardado" => "Saved",

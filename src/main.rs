@@ -119,6 +119,7 @@ fn main() -> eframe::Result {
             .and_then(|i| args.get(i + 1))
             .and_then(|value| value.parse::<u64>().ok());
         let capture_microphone = args.iter().any(|a| a == "--mic");
+        let highlight_clicks = args.iter().any(|a| a == "--highlight-clicks");
         headless_record(
             seconds,
             output,
@@ -129,6 +130,7 @@ fn main() -> eframe::Result {
             window,
             pause_seconds,
             capture_microphone,
+            highlight_clicks,
         );
         return Ok(());
     }
@@ -212,6 +214,7 @@ fn headless_record(
     window: Option<domain::capture::WindowTarget>,
     pause_seconds: Option<u64>,
     capture_microphone: bool,
+    highlight_clicks: bool,
 ) {
     let config = platform::recorder::RecorderConfig {
         monitor_index: 0,
@@ -232,6 +235,7 @@ fn headless_record(
         audio_gain,
         capture_microphone,
         microphone_device: None,
+        highlight_clicks,
         noise_suppression: false,
     };
     match platform::recorder::Recorder::start(config) {
@@ -250,15 +254,30 @@ fn headless_record(
                 Ok((path, warning)) => {
                     println!("OK {}", path.display());
                     println!(
-                        "Fotogramas de video: {} · duración activa: {:.1} s",
+                        "Fotogramas de video: {} · duración activa: {:.1} s · clics: {} · pintados: {}",
                         shared
                             .video_frames
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        shared.active_elapsed().as_secs_f64()
+                        shared.active_elapsed().as_secs_f64(),
+                        shared.clicks.lock().unwrap().len(),
+                        shared
+                            .painted_clicks
+                            .load(std::sync::atomic::Ordering::Relaxed)
                     );
                     if let Some(warning) = warning {
                         println!("ADVERTENCIA: {warning}");
                     }
+                    println!(
+                        "Origen de captura: {:?} · posiciones de clics: {:?}",
+                        shared.capture_origin,
+                        shared
+                            .clicks
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|(_, position)| *position)
+                            .collect::<Vec<_>>()
+                    );
                 }
                 Err(e) => println!("ERROR {e:#}"),
             }

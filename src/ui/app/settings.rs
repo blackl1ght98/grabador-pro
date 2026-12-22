@@ -158,6 +158,27 @@ impl App {
                         if changed {
                             self.save_config();
                         }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                i18n::rich_text("Resaltar clics")
+                                    .size(13.0)
+                                    .color(theme::text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut on = self.highlight_clicks;
+                                widgets::toggle(ui, &mut on);
+                                if on != self.highlight_clicks {
+                                    self.highlight_clicks = on;
+                                    self.save_config();
+                                }
+                            });
+                        });
+                        ui.label(
+                            i18n::rich_text("Dibuja un anillo al hacer clic durante la grabación.")
+                                .size(11.0)
+                                .color(theme::dim()),
+                        );
 
                         ui.add_space(12.0);
                         widgets::hairline(ui);

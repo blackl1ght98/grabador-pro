@@ -61,6 +61,7 @@ oscuro y claro.
   acelerada por hardware cuando está disponible.
 - Vista previa en vivo durante la grabación, medidor de nivel de audio,
   tiempo transcurrido, FPS reales y tamaño del archivo.
+- **Resaltado de clics** opcional: dibuja un anillo que se expande y desvanece en cada clic del ratón durante la grabación (útil para tutoriales). Usa la ruta de copia por CPU, así que conviene activarlo solo cuando se necesita.
 - Cuenta atrás de 3 segundos, con opción de cancelar.
 
 ## Atajos
@@ -82,9 +83,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.4.5.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.5.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.4.5.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.5.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.
