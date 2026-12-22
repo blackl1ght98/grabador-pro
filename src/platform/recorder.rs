@@ -38,9 +38,9 @@ use windows_capture::{
 
 use super::{audio, diagnostics::diag};
 use crate::{
-    application::ports::{RecordingBackend, RecordingEngine, RecordingHandle},
+    application::ports::{MonitorCatalog, RecordingBackend, RecordingEngine, RecordingHandle},
     domain::{
-        capture::{Region, WindowTarget},
+        capture::{MonitorInfo, Region, WindowTarget},
         recording::{PreviewFrame, RecordingRequest},
     },
 };
@@ -764,6 +764,34 @@ impl Drop for Recorder {
     fn drop(&mut self) {
         // Si la interfaz descarta la sesión, al menos detenemos la captura.
         self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Adaptador de las pantallas del sistema al puerto de la UI.
+pub struct WindowsMonitors;
+
+impl MonitorCatalog for WindowsMonitors {
+    fn list(&self) -> Vec<MonitorInfo> {
+        let mut list = Vec::new();
+        if let Ok(monitors) = Monitor::enumerate() {
+            for (index, monitor) in monitors.iter().enumerate() {
+                list.push(MonitorInfo {
+                    name: monitor
+                        .name()
+                        .unwrap_or_else(|_| format!("Pantalla {}", index + 1)),
+                    width: monitor.width().unwrap_or(1920),
+                    height: monitor.height().unwrap_or(1080),
+                });
+            }
+        }
+        if list.is_empty() {
+            list.push(MonitorInfo {
+                name: "Pantalla principal".to_owned(),
+                width: 1920,
+                height: 1080,
+            });
+        }
+        list
     }
 }
 

@@ -48,10 +48,6 @@ impl RecordingSession {
         &self.output_path
     }
 
-    pub fn request_stop(&self) {
-        self.backend.request_stop();
-    }
-
     /// Pausa o reanuda según el estado actual.
     pub fn toggle_pause(&self) {
         if self.backend.is_paused() {
@@ -63,6 +59,8 @@ impl RecordingSession {
 
     /// Espera al cierre del archivo y devuelve la ruta final.
     pub fn finish(self) -> anyhow::Result<(PathBuf, Option<String>)> {
+        // La captura deja de producir fotogramas mientras se cierra el MP4.
+        self.backend.request_stop();
         self.handle.finish()
     }
 }

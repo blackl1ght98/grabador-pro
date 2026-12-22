@@ -62,3 +62,18 @@ pub fn open() {
         .arg(format!("/select,{}", path.display()))
         .spawn();
 }
+
+/// Adaptador del registro de diagnóstico al puerto de la UI.
+pub struct FileDiagnostics;
+
+impl crate::application::ports::DiagnosticsService for FileDiagnostics {
+    fn open_log(&self) {
+        open();
+    }
+
+    fn log_path(&self) -> PathBuf {
+        path()
+            .cloned()
+            .unwrap_or_else(|| crate::platform::config_store::data_dir().join("grabador.log"))
+    }
+}

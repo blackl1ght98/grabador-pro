@@ -63,3 +63,12 @@ pub fn capture(monitor_index: usize, output_dir: &Path) -> Result<PathBuf> {
     )?;
     Ok(output)
 }
+
+/// Adaptador PNG al puerto de capturas de la UI.
+pub struct PngScreenshotService;
+
+impl crate::application::ports::ScreenshotService for PngScreenshotService {
+    fn capture(&self, monitor_index: usize, output_dir: &Path) -> Result<PathBuf> {
+        capture(monitor_index, output_dir)
+    }
+}

@@ -37,3 +37,16 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         None => Err("No se pudo ejecutar reg.exe".to_owned()),
     }
 }
+
+/// Adaptador del registro al puerto de arranque automático.
+pub struct RegistryAutostart;
+
+impl crate::application::ports::AutostartService for RegistryAutostart {
+    fn is_enabled(&self) -> bool {
+        is_enabled()
+    }
+
+    fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        set_enabled(enabled)
+    }
+}

@@ -155,7 +155,14 @@ fn main() -> eframe::Result {
         engine: Box::new(platform::recorder::WindowsRecordingEngine),
         config: Box::new(platform::config_store::FileConfigRepository),
         windows: Box::new(platform::window_catalog::WindowsWindowCatalog),
+        monitors: Box::new(platform::recorder::WindowsMonitors),
         audio: Box::new(platform::audio::WasapiAudioDevices),
+        updates: std::sync::Arc::new(platform::updater::GitHubUpdater),
+        screenshots: std::sync::Arc::new(platform::screenshot::PngScreenshotService),
+        tray: Box::new(platform::tray::SystemTray),
+        autostart: Box::new(platform::autostart::RegistryAutostart),
+        diagnostics: Box::new(platform::diagnostics::FileDiagnostics),
+        mic_level: Box::new(platform::audio::WasapiAudioDevices),
     };
     eframe::run_native(
         "Grabador Pro",

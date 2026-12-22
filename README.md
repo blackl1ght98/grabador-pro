@@ -73,9 +73,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.1.9.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.2.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.1.9.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.2.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.
@@ -117,19 +117,22 @@ cargo run -- --record-seconds 5 --pause-seconds 3 --mic --out C:\ruta\pausa.mp4
 
 ## Estructura
 
-| Archivo            | Responsabilidad                                                        |
-| ------------------ | ---------------------------------------------------------------------- |
-| `src/main.rs`      | Punto de entrada y modos de diagnóstico.                                 |
-| `src/app.rs`       | Interfaz egui, estados de la grabación y ajustes.                        |
-| `src/recorder.rs`  | Captura WGC (pantalla, zona o ventana), encoder MP4 y estado compartido. |
-| `src/audio.rs`     | Loopback WASAPI, mezcla de micrófono y pausa.                            |
-| `src/config.rs`    | Ajustes persistentes y carpeta de datos.                                 |
-| `src/theme.rs`     | Paleta conmutable (oscuro/claro), tipografía y estilos.                  |
-| `src/i18n.rs`      | Traducción de la interfaz al inglés.                                     |
-| `src/diagnostics.rs` | Registro de diagnóstico en archivo.                                   |
-| `src/tray.rs`      | Icono de la bandeja del sistema.                                         |
-| `src/autostart.rs` | Arranque automático con Windows.                                         |
-| `src/widgets.rs`   | Botón de grabación, interruptor, segmentos, medidor de audio, píldoras. |
+```
+src/
+  main.rs              Raíz de composición y modos de diagnóstico
+  domain/              Tipos y reglas puras (captura, configuración, grabación)
+  application/         Puertos (trait) y caso de uso de grabación
+  platform/            Adaptadores de Windows (WGC, WASAPI, GitHub, bandeja…)
+  ui/                  Interfaz egui
+    app/               Vistas: hud, selector, vista previa, ajustes, captura,
+                       transporte, cabecera/pie
+    theme.rs           Paleta conmutable (oscuro/claro)
+    widgets.rs         Controles dibujados a mano
+    i18n.rs            Traducción de la interfaz al inglés
+```
+
+Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el detalle de capas, puertos y
+cómo se aplican los principios SOLID.
 
 ## Cómo funciona
 

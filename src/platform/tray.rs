@@ -251,3 +251,16 @@ fn quit_app() {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 }
+
+/// Adaptador del icono de bandeja al puerto de la UI.
+pub struct SystemTray;
+
+impl crate::application::ports::TrayService for SystemTray {
+    fn start(&self) {
+        crate::platform::tray::start();
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        crate::platform::tray::set_enabled(enabled);
+    }
+}

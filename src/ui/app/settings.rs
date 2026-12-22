@@ -37,8 +37,19 @@ impl App {
                 } else {
                     theme::muted()
                 });
-                if ui.button(text).clicked() {
+                let response = ui.button(text);
+                if response.clicked() {
                     self.settings_tab = tab;
+                }
+                if selected {
+                    let rect = response.rect;
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(rect.left() + 6.0, rect.bottom() + 2.0),
+                            egui::pos2(rect.right() - 6.0, rect.bottom() + 2.0),
+                        ],
+                        Stroke::new(2.0_f32, theme::teal()),
+                    );
                 }
             }
         });
@@ -104,7 +115,7 @@ impl App {
                                 let mut on = self.autostart;
                                 widgets::toggle(ui, &mut on);
                                 if on != self.autostart {
-                                    match crate::platform::autostart::set_enabled(on) {
+                                    match self.autostart_service.set_enabled(on) {
                                         Ok(()) => {
                                             self.autostart = on;
                                             self.save_config();
@@ -133,7 +144,7 @@ impl App {
                                 widgets::toggle(ui, &mut on);
                                 if on != self.minimize_to_tray {
                                     self.minimize_to_tray = on;
-                                    crate::platform::tray::set_enabled(on);
+                                    self.tray.set_enabled(on);
                                     self.save_config();
                                 }
                             });
@@ -211,7 +222,7 @@ impl App {
                         });
                         if self.capture_microphone && !locked {
                             if self.mic_monitor.is_none() {
-                                match crate::platform::audio::MicMonitor::start(self.microphone_device.clone())
+                                match self.mic_level.start(self.microphone_device.clone())
                                 {
                                     Ok(monitor) => self.mic_monitor = Some(monitor),
                                     Err(error) => {
@@ -332,6 +343,7 @@ impl App {
                             }
                         });
                         ui.add_space(10.0);
+                        widgets::field_label(ui, "Nivel del audio");
                         widgets::level_meter(ui, self.level_smooth);
                     });
                   }
@@ -591,10 +603,10 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             if widgets::ghost_button(ui, "Abrir registro", true).clicked() {
-                                crate::platform::diagnostics::open();
+                                self.diagnostics.open_log();
                             }
                             ui.label(
-                                egui::RichText::new(shorten_path(&crate::platform::config_store::data_dir().join("grabador.log")))
+                                egui::RichText::new(shorten_path(&self.diagnostics.log_path()))
                                     .font(FontId::monospace(10.5))
                                     .color(theme::dim()),
                             );
@@ -700,7 +712,7 @@ impl App {
                                         .size(11.0)
                                         .color(theme::rec()),
                                 );
-                                if updater::error_file().is_some_and(|path| path.exists()) {
+                                if self.updates.error_file().is_some_and(|path| path.exists()) {
                                     ui.label(
                                         i18n::rich_text(
                                             "El actualizador dejó error-actualizacion.txt junto al ejecutable.",

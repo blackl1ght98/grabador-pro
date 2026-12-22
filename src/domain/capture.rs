@@ -44,6 +44,20 @@ pub struct WindowEntry {
     pub minimized: bool,
 }
 
+/// Monitor disponible para capturar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl MonitorInfo {
+    pub fn label(&self) -> String {
+        format!("{}  ·  {}×{}", self.name, self.width, self.height)
+    }
+}
+
 /// Modo visible del selector de área.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AreaMode {

@@ -204,6 +204,48 @@ pub fn error_file() -> Option<PathBuf> {
         .map(|dir| dir.join("error-actualizacion.txt"))
 }
 
+impl From<Release> for crate::application::ports::ReleaseInfo {
+    fn from(release: Release) -> Self {
+        Self {
+            version: release.version,
+            tag: release.tag,
+            exe_url: release.exe_url,
+            same_version: release.same_version,
+        }
+    }
+}
+
+impl From<&crate::application::ports::ReleaseInfo> for Release {
+    fn from(release: &crate::application::ports::ReleaseInfo) -> Self {
+        Self {
+            version: release.version.clone(),
+            tag: release.tag.clone(),
+            exe_url: release.exe_url.clone(),
+            same_version: release.same_version,
+        }
+    }
+}
+
+/// Adaptador de GitHub Releases al puerto de actualizaciones.
+pub struct GitHubUpdater;
+
+impl crate::application::ports::UpdateService for GitHubUpdater {
+    fn check_latest(&self) -> Result<Option<crate::application::ports::ReleaseInfo>, String> {
+        check_latest().map(|release| release.map(Into::into))
+    }
+
+    fn download_and_schedule(
+        &self,
+        release: &crate::application::ports::ReleaseInfo,
+    ) -> Result<PathBuf, String> {
+        download_and_schedule(&Release::from(release))
+    }
+
+    fn error_file(&self) -> Option<PathBuf> {
+        error_file()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

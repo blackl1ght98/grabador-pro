@@ -211,6 +211,7 @@ fn english(text: &str) -> Option<&'static str> {
         "Actualizar dispositivos" => "Refresh devices",
         "Predeterminado" => "Default",
         "Ganancia" => "Gain",
+        "Nivel del audio" => "Audio level",
         "Grabar / detener" => "Record / stop",
         "Funciona desde cualquier aplicación." => "Works from any application.",
         "Captura instantánea" => "Screenshot",

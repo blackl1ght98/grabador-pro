@@ -42,6 +42,7 @@ try {
     New-Item -ItemType Directory -Path $portable | Out-Null
     Copy-Item "target\release\grabador-pro.exe" $portable
     Copy-Item "README.md" $portable
+    Copy-Item "ARCHITECTURE.md" $portable -ErrorAction SilentlyContinue
     Set-Content -Path (Join-Path $portable "portable.txt") -Value "" -NoNewline
     $zip = Join-Path $dist "GrabadorPro-Portable-$version.zip"
     Remove-Item $zip -Force -ErrorAction SilentlyContinue

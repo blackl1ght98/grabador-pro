@@ -368,6 +368,25 @@ impl Drop for MicMonitor {
     }
 }
 
+impl crate::application::ports::MicLevelMonitor for MicMonitor {
+    fn level(&self) -> f32 {
+        MicMonitor::level(self)
+    }
+
+    fn error(&self) -> Option<String> {
+        MicMonitor::error(self)
+    }
+}
+
+impl crate::application::ports::MicLevelService for WasapiAudioDevices {
+    fn start(
+        &self,
+        device: Option<String>,
+    ) -> Result<Box<dyn crate::application::ports::MicLevelMonitor>> {
+        Ok(Box::new(MicMonitor::start(device)?))
+    }
+}
+
 fn monitor_microphone(
     stop: &AtomicBool,
     level: &AtomicU32,

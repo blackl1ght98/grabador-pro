@@ -12,7 +12,6 @@ use std::{
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Rect, Rounding, Sense, Stroke};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use windows_capture::monitor::Monitor;
 use windows_sys::Win32::{
     Foundation::{BOOL, HWND, LPARAM, TRUE},
     UI::WindowsAndMessaging::{
@@ -24,18 +23,16 @@ use windows_sys::Win32::{
 use crate::{
     application::{
         ports::{
-            AudioDeviceCatalog, ConfigRepository, RecordingBackend, RecordingEngine, WindowCatalog,
+            AudioDeviceCatalog, AutostartService, ConfigRepository, DiagnosticsService,
+            MicLevelMonitor, MicLevelService, MonitorCatalog, RecordingBackend, RecordingEngine,
+            ReleaseInfo, ScreenshotService, TrayService, UpdateService, WindowCatalog,
         },
         recording::RecordingSession,
     },
     domain::{
-        capture::{AreaMode, Quality, Region, WindowEntry, WindowTarget},
+        capture::{AreaMode, MonitorInfo, Quality, Region, WindowEntry, WindowTarget},
         config::{Config, Shortcut},
         recording::{PreviewFrame, RecordingRequest},
-    },
-    platform::{
-        screenshot,
-        updater::{self, Release},
     },
     ui::{i18n, theme, widgets},
 };
@@ -59,7 +56,14 @@ pub struct Services {
     pub engine: Box<dyn RecordingEngine>,
     pub config: Box<dyn ConfigRepository>,
     pub windows: Box<dyn WindowCatalog>,
+    pub monitors: Box<dyn MonitorCatalog>,
     pub audio: Box<dyn AudioDeviceCatalog>,
+    pub updates: Arc<dyn UpdateService>,
+    pub screenshots: Arc<dyn ScreenshotService>,
+    pub tray: Box<dyn TrayService>,
+    pub autostart: Box<dyn AutostartService>,
+    pub diagnostics: Box<dyn DiagnosticsService>,
+    pub mic_level: Box<dyn MicLevelService>,
 }
 
 /// Texto sobre fondos oscuros fijos (chips y avisos encima del video).
@@ -76,6 +80,12 @@ pub struct App {
     config_repository: Box<dyn ConfigRepository>,
     window_catalog: Box<dyn WindowCatalog>,
     audio_catalog: Box<dyn AudioDeviceCatalog>,
+    updates: Arc<dyn UpdateService>,
+    screenshots: Arc<dyn ScreenshotService>,
+    tray: Box<dyn TrayService>,
+    autostart_service: Box<dyn AutostartService>,
+    diagnostics: Box<dyn DiagnosticsService>,
+    mic_level: Box<dyn MicLevelService>,
     monitors: Vec<MonitorInfo>,
     monitor_index: usize,
     fps: u32,
@@ -122,7 +132,7 @@ pub struct App {
     microphone_devices: Vec<String>,
     audio_devices_refresh: Instant,
     /// Medidor en vivo del micrófono mientras se configura (pestaña Audio).
-    mic_monitor: Option<crate::platform::audio::MicMonitor>,
+    mic_monitor: Option<Box<dyn MicLevelMonitor>>,
     /// Ventana elegida como fuente de captura (alternativa a pantalla/zona).
     window_target: Option<WindowTarget>,
     window_list: Vec<WindowEntry>,
@@ -164,18 +174,6 @@ struct RecordingInfo {
     modified: SystemTime,
 }
 
-struct MonitorInfo {
-    name: String,
-    width: u32,
-    height: u32,
-}
-
-impl MonitorInfo {
-    fn label(&self) -> String {
-        format!("{}  ·  {}×{}", self.name, self.width, self.height)
-    }
-}
-
 enum Phase {
     Idle,
     Countdown {
@@ -214,14 +212,14 @@ enum UpdateState {
     Idle,
     Checking,
     UpToDate,
-    Available(Release),
+    Available(ReleaseInfo),
     Downloading,
     Scheduled,
     Error(String),
 }
 
 enum UpdateEvent {
-    Checked(Result<Option<Release>, String>),
+    Checked(Result<Option<ReleaseInfo>, String>),
     Installed(Result<(), String>),
 }
 
@@ -231,7 +229,14 @@ impl App {
             engine,
             config: config_repository,
             windows: window_catalog,
+            monitors: monitor_catalog,
             audio: audio_catalog,
+            updates,
+            screenshots,
+            tray,
+            autostart: autostart_service,
+            diagnostics,
+            mic_level,
         } = services;
         let config = config_repository.load();
         crate::ui::i18n::set(crate::ui::i18n::Lang::from_code(&config.language));
@@ -248,7 +253,13 @@ impl App {
             config_repository,
             window_catalog,
             audio_catalog,
-            monitors: enumerate_monitors(),
+            updates,
+            screenshots,
+            tray,
+            autostart_service,
+            diagnostics,
+            mic_level,
+            monitors: monitor_catalog.list(),
             monitor_index: 0,
             fps: config.fps,
             quality: Quality::from_label(&config.quality),
@@ -335,9 +346,10 @@ impl App {
         } else if app.region.is_some() {
             app.capture_mode = AreaMode::Region;
         }
-        app.autostart = crate::platform::autostart::is_enabled();
-        crate::platform::tray::start();
-        crate::platform::tray::set_enabled(app.minimize_to_tray);
+        let autostart_enabled = app.autostart_service.is_enabled();
+        app.autostart = autostart_enabled;
+        app.tray.start();
+        app.tray.set_enabled(app.minimize_to_tray);
         app.register_shortcut();
         app
     }
@@ -437,8 +449,13 @@ impl App {
         self.screenshot_job = Some(receiver);
         let monitor = self.monitor_index;
         let folder = self.output_dir.clone();
+        let screenshots = self.screenshots.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(screenshot::capture(monitor, &folder).map_err(|e| e.to_string()));
+            let _ = sender.send(
+                screenshots
+                    .capture(monitor, &folder)
+                    .map_err(|e| e.to_string()),
+            );
         });
     }
 
@@ -453,18 +470,20 @@ impl App {
         self.update_state = UpdateState::Checking;
         let (sender, receiver) = std::sync::mpsc::channel();
         self.update_rx = Some(receiver);
+        let updates = self.updates.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(UpdateEvent::Checked(updater::check_latest()));
+            let _ = sender.send(UpdateEvent::Checked(updates.check_latest()));
         });
     }
 
     /// Descarga la versión nueva y programa el reemplazo al cerrar la app.
-    fn install_update(&mut self, release: Release) {
+    fn install_update(&mut self, release: ReleaseInfo) {
         self.update_state = UpdateState::Downloading;
         let (sender, receiver) = std::sync::mpsc::channel();
         self.update_rx = Some(receiver);
+        let updates = self.updates.clone();
         std::thread::spawn(move || {
-            let result = updater::download_and_schedule(&release).map(|_| ());
+            let result = updates.download_and_schedule(&release).map(|_| ());
             let _ = sender.send(UpdateEvent::Installed(result));
         });
     }
@@ -1105,6 +1124,7 @@ impl eframe::App for App {
             let mut open = true;
             egui::Window::new(i18n::t("Ajustes"))
                 .open(&mut open)
+                .collapsible(false)
                 .resizable(false)
                 .default_width(480.0)
                 .default_height(560.0)
@@ -1266,29 +1286,6 @@ fn set_main_window_capture_affinity(exclude: bool) {
             SetWindowDisplayAffinity(hwnd, affinity);
         }
     }
-}
-
-fn enumerate_monitors() -> Vec<MonitorInfo> {
-    let mut list = Vec::new();
-    if let Ok(monitors) = Monitor::enumerate() {
-        for (index, monitor) in monitors.iter().enumerate() {
-            list.push(MonitorInfo {
-                name: monitor
-                    .name()
-                    .unwrap_or_else(|_| format!("Pantalla {}", index + 1)),
-                width: monitor.width().unwrap_or(1920),
-                height: monitor.height().unwrap_or(1080),
-            });
-        }
-    }
-    if list.is_empty() {
-        list.push(MonitorInfo {
-            name: i18n::tr("Pantalla principal"),
-            width: 1920,
-            height: 1080,
-        });
-    }
-    list
 }
 
 fn default_output_dir() -> PathBuf {
