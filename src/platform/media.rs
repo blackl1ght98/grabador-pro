@@ -20,10 +20,10 @@ use windows::{
             MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
             MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
             MF_SOURCE_READER_ANY_STREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-            MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-            MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
-            MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
-            MFMediaType_Audio, MFMediaType_Video, MFStartup, MFVideoFormat_RGB32,
+            MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+            MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFAudioFormat_PCM, MFCreateAttributes,
+            MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
+            MFStartup, MFVideoFormat_RGB32,
         },
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
     },
@@ -84,6 +84,7 @@ pub enum Sample {
 
 pub struct VideoDecoder {
     reader: IMFSourceReader,
+    video_stream: u32,
     audio_stream: Option<u32>,
     pub info: VideoInfo,
 }
@@ -95,23 +96,26 @@ impl VideoDecoder {
         unsafe {
             let _ = decoder
                 .reader
-                .SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, false);
+                .SetStreamSelection(decoder.video_stream, false);
         }
         Ok(decoder)
     }
 
     /// Siguiente bloque de audio PCM; None al terminar.
     pub fn next_audio(&mut self) -> Result<Option<(Duration, Vec<u8>)>> {
+        let stream = self
+            .audio_stream
+            .unwrap_or(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32);
         unsafe {
             loop {
                 let mut flags = 0u32;
                 let mut timestamp = 0i64;
                 let mut sample: Option<IMFSample> = None;
-                let mut stream = 0u32;
+                let mut actual = 0u32;
                 self.reader.ReadSample(
-                    MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                    stream,
                     0,
-                    Some(&mut stream as *mut u32),
+                    Some(&mut actual as *mut u32),
                     Some(&mut flags as *mut u32),
                     Some(&mut timestamp as *mut i64),
                     Some(&mut sample as *mut Option<IMFSample>),
@@ -143,17 +147,30 @@ impl VideoDecoder {
             let reader = MFCreateSourceReaderFromURL(&url, &attributes)
                 .map_err(|error| anyhow!("No se pudo abrir el video: {error}"))?;
 
+            // Índices reales de los flujos: se identifican por su tipo nativo
+            // (las constantes FIRST_* son solo selectores).
+            let mut video_stream = 0u32;
+            let mut audio_index: Option<u32> = None;
+            for index in 0..16u32 {
+                let Ok(native) = reader.GetNativeMediaType(index, 0) else {
+                    break;
+                };
+                let Ok(major) = native.GetGUID(&MF_MT_MAJOR_TYPE) else {
+                    continue;
+                };
+                if major == MFMediaType_Video {
+                    video_stream = index;
+                } else if major == MFMediaType_Audio {
+                    audio_index = Some(index);
+                }
+            }
+
             // Vídeo en RGB32 (BGRA en memoria).
             let video_type: IMFMediaType = MFCreateMediaType()?;
             video_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             video_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-            reader.SetCurrentMediaType(
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                None,
-                &video_type,
-            )?;
-            let current =
-                reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)?;
+            reader.SetCurrentMediaType(video_stream, None, &video_type)?;
+            let current = reader.GetCurrentMediaType(video_stream)?;
             let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let width = (size >> 32) as u32;
             let height = size as u32;
@@ -174,27 +191,31 @@ impl VideoDecoder {
             audio_type.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
             audio_type.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
             audio_type.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-            let audio_stream = match reader.SetCurrentMediaType(
-                MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-                None,
-                &audio_type,
-            ) {
-                Ok(()) => {
-                    let current =
-                        reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)?;
-                    Some((
-                        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-                        current
-                            .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                            .unwrap_or(48_000),
-                        current.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2),
-                    ))
-                }
-                Err(_) => None,
+            let audio_stream = match audio_index {
+                Some(index) => match reader.SetCurrentMediaType(index, None, &audio_type) {
+                    Ok(()) => {
+                        let current = reader.GetCurrentMediaType(index)?;
+                        Some((
+                            index,
+                            current
+                                .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+                                .unwrap_or(48_000),
+                            current.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2),
+                        ))
+                    }
+                    Err(_) => {
+                        // Sin formato PCM utilizable: se ignora el audio para
+                        // que no se cuele como si fuera vídeo.
+                        let _ = reader.SetStreamSelection(index, false);
+                        None
+                    }
+                },
+                None => None,
             };
 
             Ok(Self {
                 reader,
+                video_stream,
                 audio_stream: audio_stream.map(|(stream, _, _)| stream),
                 info: VideoInfo {
                     width,
@@ -238,10 +259,10 @@ impl VideoDecoder {
                 let bytes = std::slice::from_raw_parts(data, length as usize).to_vec();
                 buffer.Unlock()?;
 
-                if self.audio_stream != Some(stream) {
+                if stream == self.video_stream {
                     let stride =
                         self.reader
-                            .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)?
+                            .GetCurrentMediaType(self.video_stream)?
                             .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                             .unwrap_or(self.info.width as u32 * 4) as i32;
                     return Ok(Sample::Video(convert_frame(

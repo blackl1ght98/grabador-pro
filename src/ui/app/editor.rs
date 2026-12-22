@@ -611,6 +611,8 @@ fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
     } else {
         rgba
     };
+    let mean =
+        data.chunks_exact(4).map(|px| px[0] as u64).sum::<u64>() / (data.len() / 4).max(1) as u64;
     let image = egui::ColorImage::from_rgba_unmultiplied([target_width, target_height], &data);
     match &mut editor.texture {
         Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
