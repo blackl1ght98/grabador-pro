@@ -771,114 +771,24 @@ fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
     });
 }
 
-/// Inspector derecho: arriba lo editable con scroll, abajo la exportación fija.
+/// Inspector derecho: propiedades contextuales y exportación al final.
 fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
-    egui::TopBottomPanel::bottom("editor-exportar")
-        .frame(
-            egui::Frame::none()
-                .fill(theme::panel())
-                .inner_margin(egui::Margin {
-                    left: 0.0,
-                    right: 0.0,
-                    top: 10.0,
-                    bottom: 0.0,
-                }),
-        )
-        .show_inside(ui, |ui| {
-            widgets::hairline(ui);
-            ui.add_space(8.0);
-            export_block(editor, ui);
-        });
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            inspector_fields(editor, ui);
-        });
+    inspector_fields(editor, ui);
+    ui.add_space(4.0);
+    widgets::hairline(ui);
+    ui.add_space(6.0);
+    export_block(editor, ui);
 }
 
 fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration();
-
-    // ---- Anotaciones ----
-    widgets::section_title(ui, "Anotaciones");
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        for tool in AnnotationTool::ALL {
-            if ui
-                .selectable_label(editor.tool == tool, i18n::t(tool.label()))
-                .clicked()
-            {
-                editor.tool = tool;
-            }
-        }
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        for color in [
-            [255u8, 70, 84],
-            [242, 184, 75],
-            [61, 217, 194],
-            [255, 255, 255],
-        ] {
-            let selected = editor.color == color;
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
-            ui.painter().circle_filled(
-                rect.center(),
-                7.0,
-                Color32::from_rgb(color[0], color[1], color[2]),
-            );
-            ui.painter().circle_stroke(
-                rect.center(),
-                8.5,
-                PaintStroke::new(
-                    1.0_f32,
-                    if selected {
-                        theme::text()
-                    } else {
-                        theme::line()
-                    },
-                ),
-            );
-            if response.clicked() {
-                editor.color = color;
-            }
-        }
-    });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if widgets::ghost_button(ui, "Deshacer", true).clicked() {
-            editor.strokes.pop();
-            editor.selected = None;
-        }
-        if widgets::ghost_button(ui, "Borrar todo", true).clicked() {
-            editor.strokes.clear();
-            editor.selected = None;
-            editor.cuts.clear();
-            editor.selected_cut = None;
-        }
-    });
-
-    ui.add_space(10.0);
-    widgets::hairline(ui);
-    ui.add_space(8.0);
-
-    // ---- Selección ----
-    widgets::section_title(ui, "Selección");
-    ui.add_space(4.0);
+    let mut close_selection = false;
     let mut remove_stroke = None;
     let mut remove_cut = None;
+
     if let Some(index) = editor.selected {
         if let Some(timed) = editor.strokes.get_mut(index) {
-            ui.horizontal(|ui| {
-                let color = timed.stroke.color;
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                ui.painter().circle_filled(
-                    rect.center(),
-                    4.0,
-                    Color32::from_rgb(color[0], color[1], color[2]),
-                );
-                ui.label(i18n::rich_text("Trazo").size(11.5).color(theme::text()));
-            });
+            widgets::section_title(ui, "Trazo");
             ui.add_space(4.0);
             let end = timed.end;
             ui.horizontal(|ui| {
@@ -900,14 +810,19 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
                         .suffix(" s"),
                 );
             });
-            ui.add_space(4.0);
-            if widgets::ghost_button(ui, "Eliminar trazo", true).clicked() {
-                remove_stroke = Some(index);
-            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if widgets::ghost_button(ui, "Eliminar", true).clicked() {
+                    remove_stroke = Some(index);
+                }
+                if widgets::ghost_button(ui, "Cerrar selección", true).clicked() {
+                    close_selection = true;
+                }
+            });
         }
     } else if let Some(index) = editor.selected_cut {
         if let Some(cut) = editor.cuts.get_mut(index) {
-            ui.label(i18n::rich_text("Corte").size(11.5).color(theme::text()));
+            widgets::section_title(ui, "Corte");
             ui.add_space(4.0);
             let end = cut.end;
             ui.horizontal(|ui| {
@@ -929,17 +844,78 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
                         .suffix(" s"),
                 );
             });
-            ui.add_space(4.0);
-            if widgets::ghost_button(ui, "Eliminar corte", true).clicked() {
-                remove_cut = Some(index);
-            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if widgets::ghost_button(ui, "Eliminar", true).clicked() {
+                    remove_cut = Some(index);
+                }
+                if widgets::ghost_button(ui, "Cerrar selección", true).clicked() {
+                    close_selection = true;
+                }
+            });
         }
     } else {
-        ui.label(
-            i18n::rich_text("Selecciona un trazo o un corte en la línea de tiempo.")
-                .size(10.5)
-                .color(theme::dim()),
-        );
+        widgets::section_title(ui, "Anotaciones");
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for tool in AnnotationTool::ALL {
+                if ui
+                    .selectable_label(editor.tool == tool, i18n::t(tool.label()))
+                    .clicked()
+                {
+                    editor.tool = tool;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for color in [
+                [255u8, 70, 84],
+                [242, 184, 75],
+                [61, 217, 194],
+                [255, 255, 255],
+            ] {
+                let selected = editor.color == color;
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    7.0,
+                    Color32::from_rgb(color[0], color[1], color[2]),
+                );
+                ui.painter().circle_stroke(
+                    rect.center(),
+                    8.5,
+                    PaintStroke::new(
+                        1.0_f32,
+                        if selected {
+                            theme::text()
+                        } else {
+                            theme::line()
+                        },
+                    ),
+                );
+                if response.clicked() {
+                    editor.color = color;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if widgets::ghost_button(ui, "Deshacer", true).clicked() {
+                editor.strokes.pop();
+            }
+            if widgets::ghost_button(ui, "Borrar todo", true).clicked() {
+                editor.strokes.clear();
+                editor.cuts.clear();
+                editor.selected_cut = None;
+            }
+        });
+    }
+
+    if close_selection {
+        editor.selected = None;
+        editor.selected_cut = None;
     }
     if let Some(index) = remove_stroke {
         editor.strokes.remove(index);
@@ -951,11 +927,9 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
         editor.cuts = crate::domain::edit::normalize(&editor.cuts);
     }
 
-    ui.add_space(10.0);
+    ui.add_space(6.0);
     widgets::hairline(ui);
-    ui.add_space(8.0);
-
-    // ---- Recorte ----
+    ui.add_space(6.0);
     widgets::section_title(ui, "Recorte");
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -966,8 +940,7 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
                 .range(0.0..=editor.trim_end)
                 .suffix(" s"),
         );
-    });
-    ui.horizontal(|ui| {
+        ui.add_space(4.0);
         ui.label(i18n::rich_text("Fin").size(11.0).color(theme::muted()));
         ui.add(
             egui::DragValue::new(&mut editor.trim_end)
@@ -976,7 +949,6 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
                 .suffix(" s"),
         );
     });
-    ui.add_space(8.0);
 }
 
 /// Acción principal del editor, siempre visible al pie del inspector.
