@@ -161,6 +161,12 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         }
     }
     editor.last_tick = Instant::now();
+    if editor.playing {
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+    if editor.export.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
     // Primer fotograma al abrir (frame_time empieza en -1).
     if editor.texture.is_none() && editor.decoder.is_some() {
         let target = editor.playhead;
@@ -365,12 +371,16 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
         PaintStroke::new(2.0_f32, theme::teal()),
     );
 
-    if (response.clicked() || response.dragged())
-        && let Some(position) = response.interact_pointer_pos()
-    {
+    if let Some(position) = response.interact_pointer_pos() {
         let target = (((position.x - rect.left()) / rect.width()) as f64 * duration)
             .clamp(editor.trim_start, editor.trim_end);
-        seek_to(editor, ui.ctx(), target);
+        if response.clicked() || response.drag_stopped() {
+            seek_to(editor, ui.ctx(), target);
+        } else if response.dragged() {
+            // Mientras se arrastra solo se mueve el cabezal; decodificar al
+            // soltar evita tirones.
+            editor.playhead = target;
+        }
     }
 }
 
@@ -524,7 +534,10 @@ fn tools_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
 
 /// Decodifica hasta alcanzar el instante pedido.
 fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
-    while editor.frame_time < target {
+    let mut decoded = 0;
+    // Solo se sube a la GPU el último fotograma del lote.
+    let mut latest: Option<Vec<u8>> = None;
+    while editor.frame_time < target && decoded < 3 {
         let sample = match editor.decoder.as_mut() {
             Some(decoder) => decoder.next_sample(),
             None => return,
@@ -532,7 +545,8 @@ fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
         match sample {
             Ok(Sample::Video(frame)) => {
                 let timestamp = frame.timestamp.as_secs_f64();
-                upload_frame(editor, ctx, frame.rgba);
+                latest = Some(frame.rgba);
+                decoded += 1;
                 editor.frame_time = timestamp;
                 if timestamp >= target {
                     break;
@@ -549,6 +563,9 @@ fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
                 break;
             }
         }
+    }
+    if let Some(rgba) = latest {
+        upload_frame(editor, ctx, rgba);
     }
 }
 
@@ -574,10 +591,24 @@ fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
     let Some(info) = editor.info else {
         return;
     };
-    let image = egui::ColorImage::from_rgba_unmultiplied(
-        [info.width as usize, info.height as usize],
-        &rgba,
-    );
+    // Se reduce antes de subir: mover 8 MB por fotograma a 60 fps provoca
+    // tirones y la vista previa no necesita la resolución completa.
+    let (width, height) = (info.width as usize, info.height as usize);
+    let step = (width / 1280).max(1);
+    let (target_width, target_height) = (width.div_ceil(step), height.div_ceil(step));
+    let data = if step > 1 {
+        let mut small = Vec::with_capacity(target_width * target_height * 4);
+        for y in (0..height).step_by(step) {
+            for x in (0..width).step_by(step) {
+                let i = (y * width + x) * 4;
+                small.extend_from_slice(&rgba[i..i + 4]);
+            }
+        }
+        small
+    } else {
+        rgba
+    };
+    let image = egui::ColorImage::from_rgba_unmultiplied([target_width, target_height], &data);
     match &mut editor.texture {
         Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
         None => {
@@ -613,6 +644,7 @@ fn start_export(editor: &mut EditorState) {
             .collect(),
         progress: progress.clone(),
     };
+    editor.playing = false;
     editor.exported = None;
     editor.error = None;
     std::thread::spawn(move || {

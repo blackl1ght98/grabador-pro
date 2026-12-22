@@ -50,10 +50,29 @@ pub struct VideoInfo {
 /// Fotograma decodificado.
 pub struct VideoFrame {
     pub timestamp: Duration,
-    /// Arriba a abajo, RGBA (para la vista previa egui).
+    /// Arriba a abajo, RGBA.
     pub rgba: Vec<u8>,
-    /// Abajo arriba, BGRA (formato que espera el encoder).
-    pub bgra: Vec<u8>,
+}
+
+impl VideoFrame {
+    /// BGRA de abajo arriba, el formato que espera el encoder.
+    pub fn bgra_bottom_up(&self, width: u32, height: u32) -> Vec<u8> {
+        let row = width as usize * 4;
+        let mut out = vec![0u8; row * height as usize];
+        for y in 0..height as usize {
+            let source = y * row;
+            let target = (height as usize - 1 - y) * row;
+            for x in 0..width as usize {
+                let i = source + x * 4;
+                let o = target + x * 4;
+                out[o] = self.rgba[i + 2];
+                out[o + 1] = self.rgba[i + 1];
+                out[o + 2] = self.rgba[i];
+                out[o + 3] = 255;
+            }
+        }
+        out
+    }
 }
 
 /// Muestra decodificada: vídeo, audio o fin.
@@ -213,7 +232,6 @@ fn convert_frame(
     let row_bytes = width as usize * 4;
     let stride_abs = stride.unsigned_abs() as usize;
     let mut rgba = vec![0u8; row_bytes * height as usize];
-    let mut bgra = vec![0u8; row_bytes * height as usize];
     for y in 0..height as usize {
         // Estride positivo = arriba abajo; negativo = abajo arriba.
         let source_y = if stride >= 0 {
@@ -222,10 +240,10 @@ fn convert_frame(
             height as usize - 1 - y
         };
         let source_start = source_y * stride_abs;
-        let source_end = (source_start + row_bytes).min(data.len());
         if source_start >= data.len() {
             continue;
         }
+        let source_end = (source_start + row_bytes).min(data.len());
         let row = &data[source_start..source_end];
         let dest = y * row_bytes;
         for x in 0..width as usize {
@@ -233,23 +251,14 @@ fn convert_frame(
             if i + 3 >= row.len() {
                 break;
             }
-            let (b, g, r) = (row[i], row[i + 1], row[i + 2]);
             let o = dest + i;
-            rgba[o] = r;
-            rgba[o + 1] = g;
-            rgba[o + 2] = b;
+            rgba[o] = row[i + 2];
+            rgba[o + 1] = row[i + 1];
+            rgba[o + 2] = row[i];
             rgba[o + 3] = 255;
         }
-        // Abajo arriba: la fila de destino es la inversa.
-        let dest_flip = (height as usize - 1 - y) * row_bytes;
-        bgra[dest_flip..dest_flip + row.len().min(row_bytes)]
-            .copy_from_slice(&row[..row.len().min(row_bytes)]);
     }
-    VideoFrame {
-        timestamp,
-        rgba,
-        bgra,
-    }
+    VideoFrame { timestamp, rgba }
 }
 
 /// Trazo con su ventana temporal (segundos del vídeo original).
@@ -308,7 +317,7 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
                     break;
                 }
                 let seconds = ticks as f64 / 10_000_000.0;
-                let mut buffer = frame.bgra;
+                let mut buffer = frame.bgra_bottom_up(width, height);
                 for timed in &options.strokes {
                     if seconds >= timed.start && seconds <= timed.end {
                         crate::platform::recorder::draw_stroke(
