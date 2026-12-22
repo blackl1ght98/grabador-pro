@@ -1205,7 +1205,7 @@ mod tests {
 }
 
 /// Dibuja un trazo de anotación sobre el búfer BGRA (de abajo a arriba).
-fn draw_stroke(buffer: &mut [u8], width: u32, height: u32, stroke: &Stroke) {
+pub(crate) fn draw_stroke(buffer: &mut [u8], width: u32, height: u32, stroke: &Stroke) {
     if stroke.points.len() < 2 {
         return;
     }

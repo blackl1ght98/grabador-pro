@@ -5,6 +5,7 @@ pub mod audio;
 pub mod autostart;
 pub mod config_store;
 pub mod diagnostics;
+pub mod media;
 pub mod recorder;
 pub mod screenshot;
 pub mod tray;

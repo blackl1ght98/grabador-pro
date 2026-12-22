@@ -54,6 +54,86 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    if let Some(position) = args.iter().position(|a| a == "--media-info") {
+        let path = args
+            .get(position + 1)
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        match platform::media::VideoDecoder::open(&path) {
+            Ok(mut decoder) => {
+                println!("Info: {:?}", decoder.info);
+                for _ in 0..10 {
+                    match decoder.next_sample() {
+                        Ok(platform::media::Sample::Video(frame)) => {
+                            println!(
+                                "Fotograma: {:?} · {} bytes RGBA",
+                                frame.timestamp,
+                                frame.rgba.len()
+                            );
+                            let png = path.with_extension("frame.png");
+                            let _ = image::save_buffer(
+                                &png,
+                                &frame.rgba,
+                                decoder.info.width,
+                                decoder.info.height,
+                                image::ColorType::Rgba8,
+                            );
+                            println!("PNG: {}", png.display());
+                            break;
+                        }
+                        Ok(platform::media::Sample::Audio { timestamp, bytes }) => {
+                            println!("Audio: {timestamp:?} · {} bytes", bytes.len());
+                        }
+                        Ok(platform::media::Sample::End) => {
+                            println!("Fin del video");
+                            break;
+                        }
+                        Err(error) => {
+                            println!("ERROR: {error}");
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(error) => println!("ERROR: {error}"),
+        }
+        return Ok(());
+    }
+
+    if let Some(position) = args.iter().position(|a| a == "--export-test") {
+        let input = args
+            .get(position + 1)
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let output = args
+            .get(position + 2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| input.with_file_name("edicion.mp4"));
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let stroke = platform::media::TimedStroke {
+            stroke: domain::annotation::Stroke {
+                tool: domain::annotation::AnnotationTool::Arrow,
+                color: [255, 70, 84],
+                width: 0.004,
+                points: vec![(0.2, 0.3), (0.7, 0.6)],
+            },
+            start: 0.0,
+            end: 600.0,
+        };
+        match platform::media::export(platform::media::ExportOptions {
+            input,
+            output,
+            start: 0.0,
+            end: 600.0,
+            strokes: vec![stroke],
+            progress,
+        }) {
+            Ok(path) => println!("OK {}", path.display()),
+            Err(error) => println!("ERROR {error:#}"),
+        }
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--list-windows") {
         for entry in platform::window_catalog::list() {
             println!("{}", entry.title);
