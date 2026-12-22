@@ -287,7 +287,7 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
 
     ui.horizontal_top(|ui| {
         // Vista previa a la izquierda; inspector a la derecha.
-        let inspector_width = 252.0;
+        let inspector_width = 280.0;
         let preview_width = (ui.available_width() - inspector_width - 14.0).max(400.0);
         // Altura fija: el contenido no debe realimentar el tamaño de la ventana.
         let body_height = 340.0;
@@ -771,11 +771,37 @@ fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
     });
 }
 
-/// Inspector derecho: herramientas, selección, recorte y exportación.
+/// Inspector derecho: arriba lo editable con scroll, abajo la exportación fija.
 fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
+    egui::TopBottomPanel::bottom("editor-exportar")
+        .frame(
+            egui::Frame::none()
+                .fill(theme::panel())
+                .inner_margin(egui::Margin {
+                    left: 0.0,
+                    right: 0.0,
+                    top: 10.0,
+                    bottom: 0.0,
+                }),
+        )
+        .show_inside(ui, |ui| {
+            widgets::hairline(ui);
+            ui.add_space(8.0);
+            export_block(editor, ui);
+        });
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            inspector_fields(editor, ui);
+        });
+}
+
+fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration();
+
+    // ---- Anotaciones ----
     widgets::section_title(ui, "Anotaciones");
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         for tool in AnnotationTool::ALL {
             if ui
@@ -786,7 +812,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         for color in [
             [255u8, 70, 84],
@@ -818,7 +844,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         if widgets::ghost_button(ui, "Deshacer", true).clicked() {
             editor.strokes.pop();
@@ -832,11 +858,13 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     widgets::hairline(ui);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+
+    // ---- Selección ----
     widgets::section_title(ui, "Selección");
-    ui.add_space(2.0);
+    ui.add_space(4.0);
     let mut remove_stroke = None;
     let mut remove_cut = None;
     if let Some(index) = editor.selected {
@@ -851,6 +879,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
                 );
                 ui.label(i18n::rich_text("Trazo").size(11.5).color(theme::text()));
             });
+            ui.add_space(4.0);
             let end = timed.end;
             ui.horizontal(|ui| {
                 ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
@@ -871,6 +900,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
                         .suffix(" s"),
                 );
             });
+            ui.add_space(4.0);
             if widgets::ghost_button(ui, "Eliminar trazo", true).clicked() {
                 remove_stroke = Some(index);
             }
@@ -878,6 +908,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
     } else if let Some(index) = editor.selected_cut {
         if let Some(cut) = editor.cuts.get_mut(index) {
             ui.label(i18n::rich_text("Corte").size(11.5).color(theme::text()));
+            ui.add_space(4.0);
             let end = cut.end;
             ui.horizontal(|ui| {
                 ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
@@ -898,6 +929,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
                         .suffix(" s"),
                 );
             });
+            ui.add_space(4.0);
             if widgets::ghost_button(ui, "Eliminar corte", true).clicked() {
                 remove_cut = Some(index);
             }
@@ -919,9 +951,11 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
         editor.cuts = crate::domain::edit::normalize(&editor.cuts);
     }
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     widgets::hairline(ui);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+
+    // ---- Recorte ----
     widgets::section_title(ui, "Recorte");
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -942,10 +976,11 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
                 .suffix(" s"),
         );
     });
-
     ui.add_space(8.0);
-    widgets::hairline(ui);
-    ui.add_space(6.0);
+}
+
+/// Acción principal del editor, siempre visible al pie del inspector.
+fn export_block(editor: &mut EditorState, ui: &mut egui::Ui) {
     widgets::section_title(ui, "Exportar");
     ui.add_space(4.0);
     if let Some(job) = &editor.export {
@@ -960,6 +995,7 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
+        ui.add_space(2.0);
         ui.label(
             i18n::rich_text(i18n::tr_args("Exportado: {}", &[&name]))
                 .size(10.5)
@@ -973,7 +1009,9 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
                 .spawn();
         }
     }
+    ui.add_space(4.0);
 }
+
 /// Decodifica hasta alcanzar el instante pedido.
 fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
     let mut decoded = 0;

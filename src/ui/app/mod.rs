@@ -261,7 +261,11 @@ enum UpdateEvent {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        services: Services,
+        initial_editor: Option<PathBuf>,
+    ) -> Self {
         let Services {
             engine,
             config: config_repository,
@@ -410,6 +414,9 @@ impl App {
             ));
         }
         app.register_shortcut();
+        if let Some(path) = initial_editor {
+            app.open_editor(&path);
+        }
         app
     }
 

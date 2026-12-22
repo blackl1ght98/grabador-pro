@@ -282,6 +282,11 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    let initial_editor = args
+        .iter()
+        .position(|a| a == "--editor")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
     let saved = platform::config_store::load();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(saved.window_size.unwrap_or([1180.0, 780.0]))
@@ -316,7 +321,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Grabador Pro",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::app::App::new(cc, services)))),
+        Box::new(move |cc| Ok(Box::new(ui::app::App::new(cc, services, initial_editor)))),
     )
 }
 
