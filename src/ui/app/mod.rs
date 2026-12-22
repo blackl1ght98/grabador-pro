@@ -1123,13 +1123,13 @@ impl eframe::App for App {
         if self.settings_open {
             let mut open = true;
             egui::Window::new(i18n::t("Ajustes"))
+                // Identificador fijo: si dependiera del título, cambiar de
+                // idioma crearía otra ventana y la recolocaría.
+                .id(egui::Id::new("ventana-ajustes"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .default_width(480.0)
-                .default_height(560.0)
-                .min_width(420.0)
-                .min_height(420.0)
+                .fixed_size(egui::vec2(480.0, 560.0))
                 .frame(
                     egui::Frame::none()
                         .fill(theme::panel())
