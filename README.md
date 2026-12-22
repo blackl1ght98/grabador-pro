@@ -46,6 +46,9 @@ oscuro y claro.
 - Las opciones de captura (pantalla, área, fps y calidad) están en el panel
   principal; el resto de ajustes, en la ventana engranaje, con pestañas:
   General, Audio, Atajos, Historial, Acerca de y Actualizaciones.
+- **Barra de menús** (Archivo, Captura, Herramientas, Ver y Ayuda): las
+  acciones habituales (grabar, captura PNG, carpeta de salida, tema, idioma,
+  registro, salir) viven fuera de Ajustes, que queda solo para configuración.
 - Tema oscuro o claro e interfaz en español o inglés, con cambio inmediato.
 - Arranque con Windows opcional (clave Run del usuario) y minimizar a la
   bandeja del sistema.
