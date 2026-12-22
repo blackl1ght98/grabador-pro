@@ -72,11 +72,7 @@ impl App {
                         widgets::section_title(ui, "Sistema");
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label(
-                                i18n::rich_text("Iniciar con Windows")
-                                    .size(13.0)
-                                    .color(theme::text()),
-                            );
+                            ui.label(i18n::rich_text("Iniciar con Windows").size(13.0).color(theme::text()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let mut on = self.autostart;
                                 widgets::toggle(ui, &mut on);
@@ -86,25 +82,15 @@ impl App {
                                             self.autostart = on;
                                             self.save_config();
                                         }
-                                        Err(error) => {
-                                            self.notice = Some((error, Instant::now()))
-                                        }
+                                        Err(error) => self.notice = Some((error, Instant::now())),
                                     }
                                 }
                             });
                         });
-                        ui.label(
-                            i18n::rich_text("Se abre automáticamente al iniciar sesión.")
-                                .size(11.0)
-                                .color(theme::dim()),
-                        );
-                        ui.add_space(8.0);
+                        ui.label(i18n::rich_text("Se abre automáticamente al iniciar sesión.").size(11.0).color(theme::dim()));
+                        ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            ui.label(
-                                i18n::rich_text("Minimizar a la bandeja")
-                                    .size(13.0)
-                                    .color(theme::text()),
-                            );
+                            ui.label(i18n::rich_text("Minimizar a la bandeja").size(13.0).color(theme::text()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let mut on = self.minimize_to_tray;
                                 widgets::toggle(ui, &mut on);
@@ -115,35 +101,70 @@ impl App {
                                 }
                             });
                         });
-                        ui.label(
-                            i18n::rich_text("Al minimizar, la ventana se oculta junto al reloj.")
-                                .size(11.0)
-                                .color(theme::dim()),
-                        );
-                    });
-                  }
-                   if self.settings_tab == SettingsTab::General {
-                    card(ui, |ui| {
+                        ui.label(i18n::rich_text("Al minimizar, la ventana se oculta junto al reloj.").size(11.0).color(theme::dim()));
+
+                        ui.add_space(12.0);
+                        widgets::hairline(ui);
+                        ui.add_space(12.0);
+
                         widgets::section_title(ui, "Grabación");
                         ui.add_space(6.0);
+                        let mut changed = false;
                         ui.horizontal(|ui| {
                             ui.label(i18n::rich_text("Cuenta atrás").size(12.0).color(theme::text()));
-                            ui.add(egui::DragValue::new(&mut self.countdown_seconds).speed(1).range(0..=10));
+                            changed |= ui.add(egui::DragValue::new(&mut self.countdown_seconds).speed(1).range(0..=10)).changed();
                             ui.label(i18n::rich_text("segundos · 0 = inmediato").size(11.0).color(theme::dim()));
                         });
                         ui.horizontal(|ui| {
                             ui.label(i18n::rich_text("Detener a los").size(12.0).color(theme::text()));
-                            ui.add(egui::DragValue::new(&mut self.max_minutes).speed(1).range(0..=600));
+                            changed |= ui.add(egui::DragValue::new(&mut self.max_minutes).speed(1).range(0..=600)).changed();
                             ui.label(i18n::rich_text("minutos · 0 = sin límite").size(11.0).color(theme::dim()));
                         });
                         ui.horizontal(|ui| {
                             ui.label(i18n::rich_text("Detener al llegar a").size(12.0).color(theme::text()));
-                            ui.add(egui::DragValue::new(&mut self.max_megabytes).speed(5).range(0..=100_000));
+                            changed |= ui.add(egui::DragValue::new(&mut self.max_megabytes).speed(5).range(0..=100_000)).changed();
                             ui.label(i18n::rich_text("MB · 0 = sin límite").size(11.0).color(theme::dim()));
                         });
-                        if ui.button(i18n::t("Guardar límites")).clicked() {
+                        if changed {
                             self.save_config();
                         }
+
+                        ui.add_space(12.0);
+                        widgets::hairline(ui);
+                        ui.add_space(12.0);
+
+                        widgets::section_title(ui, "Destino");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::rich_text("Carpeta de grabaciones").size(11.5).color(theme::muted()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::ghost_button(ui, "Cambiar carpeta…", true).clicked()
+                                    && let Some(folder) = rfd::FileDialog::new()
+                                        .set_directory(&self.output_dir)
+                                        .pick_folder()
+                                {
+                                    self.output_dir = folder;
+                                    self.save_config();
+                                }
+                            });
+                        });
+                        ui.label(i18n::rich_text(shorten_path(&self.output_dir)).font(FontId::monospace(11.0)).color(theme::muted()));
+                        ui.add_space(8.0);
+                        widgets::field_label(ui, "Plantilla del nombre");
+                        let template = ui.add(
+                            egui::TextEdit::singleline(&mut self.filename_template)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Grabacion {fecha} {hora}"),
+                        );
+                        ui.label(i18n::rich_text("Admite {fecha} y {hora} (o {date} y {time}).").size(10.5).color(theme::dim()));
+                        if template.lost_focus() {
+                            self.save_config();
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::rich_text("Próximo archivo").size(11.0).color(theme::muted()));
+                            ui.label(i18n::rich_text(self.next_filename()).font(FontId::monospace(11.0)).color(theme::dim()));
+                        });
                     });
                   }
                    if self.settings_tab == SettingsTab::Audio {
@@ -473,49 +494,6 @@ impl App {
                                     .color(theme::amber()),
                             );
                         }
-                    });
-                  }
-                   if self.settings_tab == SettingsTab::General {
-                    card(ui, |ui| {
-                        widgets::section_title(ui, "Destino");
-                        ui.add_space(6.0);
-                        widgets::field_label(ui, "Carpeta de grabaciones");
-                        ui.label(
-                            i18n::rich_text(shorten_path(&self.output_dir))
-                                .font(FontId::monospace(11.5))
-                                .color(theme::muted()),
-                        );
-                        ui.add_space(6.0);
-                        if widgets::ghost_button(ui, "Cambiar carpeta…", true).clicked()
-                            && let Some(folder) = rfd::FileDialog::new()
-                                .set_directory(&self.output_dir)
-                                .pick_folder()
-                        {
-                            self.output_dir = folder;
-                            self.save_config();
-                        }
-                        ui.add_space(10.0);
-                        widgets::field_label(ui, "Plantilla del nombre");
-                        let template = ui.add(
-                            egui::TextEdit::singleline(&mut self.filename_template)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Grabacion {fecha} {hora}"),
-                        );
-                        ui.label(
-                            i18n::rich_text("Admite {fecha} y {hora} (o {date} y {time}).")
-                                .size(10.5)
-                                .color(theme::dim()),
-                        );
-                        if template.lost_focus() {
-                            self.save_config();
-                        }
-                        ui.add_space(10.0);
-                        widgets::field_label(ui, "Próximo archivo");
-                        ui.label(
-                            i18n::rich_text(self.next_filename())
-                                .font(FontId::monospace(11.0))
-                                .color(theme::dim()),
-                        );
                     });
                   }
                    if self.settings_tab == SettingsTab::Historial {
