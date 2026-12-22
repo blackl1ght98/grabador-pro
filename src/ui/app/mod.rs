@@ -37,8 +37,6 @@ use crate::{
     ui::{i18n, theme, widgets},
 };
 
-const COUNTDOWN: Duration = Duration::from_secs(3);
-
 mod capture_panel;
 mod chrome;
 mod hud;
@@ -159,6 +157,18 @@ pub struct App {
     autostart: bool,
     minimize_to_tray: bool,
     hidden_to_tray: bool,
+    countdown_seconds: u64,
+    filename_template: String,
+    noise_suppression: bool,
+    /// Archivos temporales de grabaciones interrumpidas.
+    recoverable: Vec<PathBuf>,
+    /// Último fotograma de la vista previa, para la miniatura del historial.
+    last_preview: Option<PreviewFrame>,
+    /// Texturas de las miniaturas del historial, cargadas bajo demanda.
+    history_textures: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// Datos de la última grabación para el historial.
+    last_duration: f64,
+    last_resolution: String,
 }
 
 #[derive(Clone, Copy)]
@@ -172,6 +182,9 @@ struct RecordingInfo {
     path: PathBuf,
     size: u64,
     modified: SystemTime,
+    duration: Option<f64>,
+    resolution: Option<String>,
+    thumbnail: Option<PathBuf>,
 }
 
 enum Phase {
@@ -336,6 +349,14 @@ impl App {
             autostart: config.autostart,
             minimize_to_tray: config.minimize_to_tray,
             hidden_to_tray: false,
+            countdown_seconds: config.countdown_seconds,
+            filename_template: config.filename_template,
+            noise_suppression: config.noise_suppression,
+            recoverable: Vec::new(),
+            last_preview: None,
+            history_textures: std::collections::HashMap::new(),
+            last_duration: 0.0,
+            last_resolution: String::new(),
         };
         if let Some(title) = window_title {
             let found = app.find_window_by_title(&title);
@@ -350,6 +371,13 @@ impl App {
         app.autostart = autostart_enabled;
         app.tray.start();
         app.tray.set_enabled(app.minimize_to_tray);
+        app.recoverable = find_recoverable(&app.output_dir);
+        if !app.recoverable.is_empty() {
+            crate::platform::diagnostics::write(format!(
+                "Grabaciones interrumpidas encontradas: {}",
+                app.recoverable.len()
+            ));
+        }
         app.register_shortcut();
         app
     }
@@ -382,6 +410,9 @@ impl App {
             light_theme: self.light_theme,
             autostart: self.autostart,
             minimize_to_tray: self.minimize_to_tray,
+            countdown_seconds: self.countdown_seconds,
+            filename_template: self.filename_template.clone(),
+            noise_suppression: self.noise_suppression,
         };
         self.config_repository.save(&config);
     }
@@ -519,10 +550,25 @@ impl App {
     }
 
     fn next_filename(&self) -> String {
-        format!(
-            "Grabacion {}.mp4",
-            chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
-        )
+        let now = chrono::Local::now();
+        let mut name = self
+            .filename_template
+            .replace("{fecha}", &now.format("%Y-%m-%d").to_string())
+            .replace("{date}", &now.format("%Y-%m-%d").to_string())
+            .replace("{hora}", &now.format("%H-%M-%S").to_string())
+            .replace("{time}", &now.format("%H-%M-%S").to_string());
+        if name.trim().is_empty() {
+            name = "Grabacion".to_owned();
+        }
+        for invalid in ['<', '>', ':', '"', '/', '\\', '|', '?', '*'] {
+            name = name.replace(invalid, "-");
+        }
+        format!("{}.mp4", name.trim())
+    }
+
+    /// Duración de la cuenta atrás configurada.
+    fn countdown(&self) -> Duration {
+        Duration::from_secs(self.countdown_seconds)
     }
 
     fn effective_bitrate(&self) -> u32 {
@@ -573,6 +619,7 @@ impl App {
             } else {
                 None
             },
+            noise_suppression: self.noise_suppression,
         };
         match RecordingSession::start(self.engine.as_ref(), request) {
             Ok(session) => {
@@ -611,6 +658,17 @@ impl App {
 
     fn stop_recording(&mut self) {
         if let Phase::Recording { session, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
+            let backend = session.backend();
+            self.last_duration = backend.active_elapsed().as_secs_f64();
+            self.last_resolution = match (backend.region(), backend.window_title()) {
+                (Some(region), _) => format!("{}×{}", region.width, region.height),
+                (None, Some(title)) => format!("Ventana: {title}"),
+                (None, None) => self
+                    .monitors
+                    .get(self.monitor_index)
+                    .map(|monitor| format!("{}×{}", monitor.width, monitor.height))
+                    .unwrap_or_else(|| "1920×1080".to_owned()),
+            };
             if let Some(hud) = &self.hud {
                 hud.finishing.store(true, Ordering::Relaxed);
             }
@@ -788,21 +846,45 @@ impl App {
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
-                let is_recording = path
+                if !is_video {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                let Ok(modified) = metadata.modified() else {
+                    continue;
+                };
+                let stem = path
                     .file_stem()
                     .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("Grabacion"));
-                if is_video
-                    && is_recording
-                    && let Ok(metadata) = entry.metadata()
-                    && let Ok(modified) = metadata.modified()
-                {
-                    items.push(RecordingInfo {
-                        path,
-                        size: metadata.len(),
-                        modified,
-                    });
+                    .unwrap_or_default()
+                    .to_owned();
+                let info: Option<serde_json::Value> =
+                    std::fs::read_to_string(path.with_file_name(format!("{stem}.grabador.json")))
+                        .ok()
+                        .and_then(|text| serde_json::from_str(&text).ok());
+                // Grabaciones propias: las antiguas por nombre, las nuevas
+                // por su archivo de metadatos (la plantilla puede cambiar).
+                if !stem.starts_with("Grabacion") && info.is_none() {
+                    continue;
                 }
+                let thumbnail = path.with_file_name(format!("{stem}.mini.png"));
+                items.push(RecordingInfo {
+                    path,
+                    size: metadata.len(),
+                    modified,
+                    duration: info
+                        .as_ref()
+                        .and_then(|value| value.get("duracion"))
+                        .and_then(|value| value.as_f64()),
+                    resolution: info
+                        .as_ref()
+                        .and_then(|value| value.get("resolucion"))
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned),
+                    thumbnail: thumbnail.exists().then_some(thumbnail),
+                });
             }
         }
         items.sort_by_key(|item| std::cmp::Reverse(item.modified));
@@ -872,7 +954,7 @@ impl App {
 
         match &self.phase {
             Phase::Countdown { started } => {
-                if started.elapsed() >= COUNTDOWN {
+                if started.elapsed() >= self.countdown() {
                     begin = true;
                 }
             }
@@ -885,7 +967,10 @@ impl App {
                     auto_stop = true;
                 }
 
-                pull_preview(&mut self.preview_texture, ctx, backend.take_preview());
+                if let Some(frame) = backend.take_preview() {
+                    pull_preview(&mut self.preview_texture, ctx, &frame);
+                    self.last_preview = Some(frame);
+                }
                 self.level_smooth = self.level_smooth.max(backend.level());
 
                 if self.fps_window_start.elapsed() >= Duration::from_millis(500) {
@@ -931,7 +1016,10 @@ impl App {
         if let Some(result) = outcome {
             self.hud = None;
             self.phase = match result {
-                Ok((path, warning)) => Phase::Saved { path, warning },
+                Ok((path, warning)) => {
+                    self.save_recording_metadata(&path);
+                    Phase::Saved { path, warning }
+                }
                 Err(e) => Phase::Failed {
                     message: format!("{e:#}"),
                 },
@@ -1010,6 +1098,42 @@ impl App {
             unsafe { ShowWindow(hwnd, SW_HIDE) };
             self.hidden_to_tray = true;
         }
+    }
+
+    /// Guarda miniatura y metadatos junto al video para el historial.
+    fn save_recording_metadata(&self, path: &Path) {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("grabacion");
+        let Some(directory) = path.parent() else {
+            return;
+        };
+        let metadata = serde_json::json!({
+            "duracion": self.last_duration,
+            "resolucion": self.last_resolution,
+            "microfono": self.capture_microphone,
+            "audio": self.capture_audio,
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&metadata) {
+            let _ = std::fs::write(directory.join(format!("{stem}.grabador.json")), text);
+        }
+        if let Some(preview) = &self.last_preview {
+            let _ = image::save_buffer(
+                directory.join(format!("{stem}.mini.png")),
+                &preview.rgba,
+                preview.width as u32,
+                preview.height as u32,
+                image::ColorType::Rgba8,
+            );
+        }
+    }
+
+    /// Abre una carpeta concreta en el explorador.
+    fn reveal(&self, path: &Path) {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
     }
 
     fn sync_title(&mut self, ctx: &egui::Context) {
@@ -1178,6 +1302,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        self.recovery_banner(ui);
                         self.preview(ui, preview_height);
                         ui.add_space(12.0);
                         self.capture_height = self.capture_panel(ui, &mut action);
@@ -1286,6 +1411,26 @@ fn set_main_window_capture_affinity(exclude: bool) {
             SetWindowDisplayAffinity(hwnd, affinity);
         }
     }
+}
+
+/// Grabaciones interrumpidas: el encoder escribe en `<nombre>.grabando.mp4`
+/// y solo se renombra al terminar.
+fn find_recoverable(directory: &Path) -> Vec<PathBuf> {
+    let mut list = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".grabando.mp4"))
+            {
+                list.push(path);
+            }
+        }
+    }
+    list.sort();
+    list
 }
 
 fn default_output_dir() -> PathBuf {

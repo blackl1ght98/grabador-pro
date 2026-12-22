@@ -108,7 +108,7 @@ impl App {
                 }
             }
             Phase::Countdown { started } => {
-                let remaining = COUNTDOWN.saturating_sub(started.elapsed());
+                let remaining = self.countdown().saturating_sub(started.elapsed());
                 let number = (remaining.as_secs_f32().ceil() as i32).max(1);
                 let painter = ui.painter();
                 painter.rect(
@@ -141,19 +141,14 @@ impl App {
 pub(super) fn pull_preview(
     texture: &mut Option<egui::TextureHandle>,
     ctx: &egui::Context,
-    preview: Option<PreviewFrame>,
+    preview: &PreviewFrame,
 ) {
-    if let Some(preview) = preview {
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [preview.width, preview.height],
-            &preview.rgba,
-        );
-        match texture {
-            Some(handle) => handle.set(image, egui::TextureOptions::LINEAR),
-            None => {
-                *texture =
-                    Some(ctx.load_texture("vista-previa", image, egui::TextureOptions::LINEAR));
-            }
+    let image =
+        egui::ColorImage::from_rgba_unmultiplied([preview.width, preview.height], &preview.rgba);
+    match texture {
+        Some(handle) => handle.set(image, egui::TextureOptions::LINEAR),
+        None => {
+            *texture = Some(ctx.load_texture("vista-previa", image, egui::TextureOptions::LINEAR));
         }
     }
 }

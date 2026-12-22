@@ -24,12 +24,18 @@ oscuro y claro.
   en vivo en Ajustes → Audio para comprobar que detecta sonido antes de grabar.
   Por defecto usa el micrófono «de comunicaciones» de Windows (donde suelen
   estar los auriculares inalámbricos) y la lista se refresca al conectarlos.
+- Supresión de ruido opcional del micrófono (paso alto, puerta de ruido y
+  normalización suave).
 - Grabación segura: se escribe en un archivo temporal y solo se renombra al
-  finalizar, para que un cierre brusco no deje un MP4 inválido.
+  finalizar, para que un cierre brusco no deje un MP4 inválido. Al arrancar se
+  detectan grabaciones interrumpidas y se pueden conservar o descartar.
+- Cuenta atrás configurable (0–10 s) y plantilla de nombre de archivo con
+  `{fecha}`/`{hora}` (o `{date}`/`{time}`).
 - Límites opcionales de duración y tamaño: la grabación se detiene sola.
 - Atajos globales configurables: grabar/detener (Alt+3), captura PNG (Alt+4)
   y pausar/reanudar (Alt+5).
-- Historial de grabaciones recientes con apertura y borrado.
+- Historial de grabaciones recientes con miniatura, duración, resolución,
+  apertura, borrado y acceso a la carpeta.
 - Selección de dispositivo de salida y ganancia de audio.
 - La ventana recuerda su posición y tamaño entre sesiones.
 - HUD flotante al grabar con el tiempo transcurrido, pausa y parada, visible
@@ -73,9 +79,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.2.2.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.3.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.2.2.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.3.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

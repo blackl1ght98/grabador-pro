@@ -315,6 +315,12 @@ pub struct Config {
     pub autostart: bool,
     /// Ocultar la ventana en la bandeja del sistema al minimizar.
     pub minimize_to_tray: bool,
+    /// Segundos de cuenta atrás antes de empezar (0 = inmediato).
+    pub countdown_seconds: u64,
+    /// Plantilla del nombre de archivo; admite {fecha} y {hora}.
+    pub filename_template: String,
+    /// Supresión de ruido del micrófono (puerta + paso alto + normalización).
+    pub noise_suppression: bool,
 }
 
 impl Default for Config {
@@ -341,6 +347,9 @@ impl Default for Config {
             light_theme: false,
             autostart: false,
             minimize_to_tray: false,
+            countdown_seconds: 3,
+            filename_template: "Grabacion {fecha} {hora}".to_owned(),
+            noise_suppression: false,
         }
     }
 }
@@ -412,6 +421,11 @@ impl Config {
                 "tema_claro" => config.light_theme = value == "1",
                 "inicio_auto" => config.autostart = value == "1",
                 "bandeja" => config.minimize_to_tray = value == "1",
+                "cuenta_atras" => {
+                    config.countdown_seconds = value.parse().unwrap_or(config.countdown_seconds)
+                }
+                "plantilla_nombre" => config.filename_template = value.to_owned(),
+                "suprimir_ruido" => config.noise_suppression = value == "1",
                 _ => {}
             }
         }
@@ -468,6 +482,12 @@ impl Config {
         text.push_str(&format!("tema_claro={}\n", u8::from(self.light_theme)));
         text.push_str(&format!("inicio_auto={}\n", u8::from(self.autostart)));
         text.push_str(&format!("bandeja={}\n", u8::from(self.minimize_to_tray)));
+        text.push_str(&format!("cuenta_atras={}\n", self.countdown_seconds));
+        text.push_str(&format!("plantilla_nombre={}\n", self.filename_template));
+        text.push_str(&format!(
+            "suprimir_ruido={}\n",
+            u8::from(self.noise_suppression)
+        ));
         text
     }
 }
@@ -509,6 +529,9 @@ mod tests {
             light_theme: true,
             autostart: true,
             minimize_to_tray: true,
+            countdown_seconds: 5,
+            filename_template: "Demo {hora}".to_owned(),
+            noise_suppression: true,
         };
         let loaded = Config::from_text(&config.to_text());
         assert_eq!(loaded.shortcut, config.shortcut);
@@ -532,5 +555,8 @@ mod tests {
         assert!(loaded.light_theme);
         assert!(loaded.autostart);
         assert!(loaded.minimize_to_tray);
+        assert_eq!(loaded.countdown_seconds, 5);
+        assert_eq!(loaded.filename_template, "Demo {hora}");
+        assert!(loaded.noise_suppression);
     }
 }

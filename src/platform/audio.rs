@@ -35,11 +35,18 @@ pub fn spawn(
     device_name: Option<String>,
     microphone: bool,
     microphone_device: Option<String>,
+    noise_suppression: bool,
 ) -> Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("grabador-audio".into())
         .spawn(move || {
-            if let Err(e) = run(shared.clone(), device_name, microphone, microphone_device) {
+            if let Err(e) = run(
+                shared.clone(),
+                device_name,
+                microphone,
+                microphone_device,
+                noise_suppression,
+            ) {
                 diag!("Audio del sistema: {e:#}");
                 shared.set_error(format!("Audio del sistema: {e:#}"));
             }
@@ -105,6 +112,7 @@ fn run(
     device_name: Option<String>,
     microphone: bool,
     microphone_device: Option<String>,
+    noise_suppression: bool,
 ) -> Result<()> {
     initialize_mta().ok().map_err(|e| anyhow!("COM: {e}"))?;
 
@@ -180,6 +188,7 @@ fn run(
     let mut gained = Vec::with_capacity(CHUNK_BYTES);
     let mut last_data = Instant::now();
     let mut was_paused = false;
+    let mut mic_processor = mic.is_some().then(|| MicProcessor::new(noise_suppression));
 
     while !shared.stop.load(Ordering::Relaxed) {
         let paused = shared.is_paused();
@@ -231,7 +240,7 @@ fn run(
                 chunk.clear();
                 chunk.extend(queue.drain(..CHUNK_BYTES));
                 if mic.is_some() {
-                    mix_into(&mut chunk, &mut mic_queue);
+                    mix_into(&mut chunk, &mut mic_queue, &mut mic_processor);
                 }
                 apply_gain(&chunk, &mut gained, shared.audio_gain);
                 push_audio(&shared, &gained);
@@ -247,7 +256,13 @@ fn run(
                 } else {
                     None
                 };
-                pad_to_clock(&shared, &mut sent_frames, &mut gained, mic_target);
+                pad_to_clock(
+                    &shared,
+                    &mut sent_frames,
+                    &mut gained,
+                    mic_target,
+                    &mut mic_processor,
+                );
             }
         }
 
@@ -256,7 +271,13 @@ fn run(
 
     // Relleno final: completa la pista de audio hasta el último instante.
     if !shared.is_paused() {
-        pad_to_clock(&shared, &mut sent_frames, &mut gained, None);
+        pad_to_clock(
+            &shared,
+            &mut sent_frames,
+            &mut gained,
+            None,
+            &mut mic_processor,
+        );
     }
 
     let _ = client.stop_stream();
@@ -428,13 +449,14 @@ fn pad_to_clock(
     sent_frames: &mut u64,
     gained: &mut Vec<u8>,
     mut mic_queue: Option<&mut VecDeque<u8>>,
+    processor: &mut Option<MicProcessor>,
 ) {
     let elapsed_frames = shared.active_elapsed().as_millis() as u64 * SAMPLE_RATE / 1000;
     while elapsed_frames > *sent_frames {
         let frames = ((elapsed_frames - *sent_frames) as usize).min(CHUNK_FRAMES);
         let mut silence = vec![0u8; frames * BYTES_PER_FRAME];
         if let Some(mic) = mic_queue.as_deref_mut() {
-            mix_into(&mut silence, mic);
+            mix_into(&mut silence, mic, processor);
         }
         apply_gain(&silence, gained, shared.audio_gain);
         push_audio(shared, gained);
@@ -459,19 +481,72 @@ fn apply_gain(input: &[u8], output: &mut Vec<u8>, gain: f32) {
     }
 }
 
-/// Suma el micrófono sobre el audio del sistema con saturación.
-fn mix_into(samples: &mut [u8], extra: &mut VecDeque<u8>) {
+/// Suma el micrófono sobre el audio del sistema con saturación, aplicando
+/// antes la limpieza de ruido si está activa.
+fn mix_into(samples: &mut [u8], extra: &mut VecDeque<u8>, processor: &mut Option<MicProcessor>) {
     for sample in samples.chunks_exact_mut(2) {
         let base = i16::from_le_bytes([sample[0], sample[1]]) as i32;
         let mic = if extra.len() >= 2 {
             let low = extra.pop_front().unwrap_or(0);
             let high = extra.pop_front().unwrap_or(0);
-            i16::from_le_bytes([low, high]) as i32
+            i16::from_le_bytes([low, high])
         } else {
             0
         };
-        let mixed = (base + mic).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let mic = match processor {
+            Some(processor) => processor.process(mic),
+            None => mic,
+        };
+        let mixed = (base + mic as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         sample.copy_from_slice(&mixed.to_le_bytes());
+    }
+}
+
+/// Limpieza del micrófono: paso alto contra retumbos, puerta de ruido y
+/// normalización suave para acercar la voz al nivel del sistema.
+struct MicProcessor {
+    enabled: bool,
+    previous_input: f32,
+    previous_output: f32,
+    envelope: f32,
+    gate: f32,
+}
+
+impl MicProcessor {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            previous_input: 0.0,
+            previous_output: 0.0,
+            envelope: 0.0,
+            gate: 0.0,
+        }
+    }
+
+    fn process(&mut self, sample: i16) -> i16 {
+        if !self.enabled {
+            return sample;
+        }
+        let input = sample as f32;
+        // Paso alto de un polo (~80 Hz a 48 kHz).
+        let filtered = input - self.previous_input + 0.995 * self.previous_output;
+        self.previous_input = input;
+        self.previous_output = filtered;
+
+        let magnitude = filtered.abs();
+        self.envelope = if magnitude > self.envelope {
+            magnitude
+        } else {
+            self.envelope * 0.9995
+        };
+
+        // Puerta: cierra el fondo cuando no hay voz y la abre con ataque suave.
+        let target = if self.envelope > 300.0 { 1.0 } else { 0.0 };
+        self.gate += (target - self.gate) * 0.003;
+        let gated = filtered * self.gate;
+
+        // Normalización suave: comprime los picos sin saturar.
+        ((gated / 12_000.0).tanh() * 22_000.0).clamp(-32768.0, 32767.0) as i16
     }
 }
 
@@ -522,10 +597,29 @@ mod tests {
         let mut mic = VecDeque::new();
         mic.extend(20_000i16.to_le_bytes());
         mic.extend((-20_000i16).to_le_bytes());
-        mix_into(&mut base, &mut mic);
+        mix_into(&mut base, &mut mic, &mut None);
         assert_eq!(i16::from_le_bytes([base[0], base[1]]), 30_000);
         assert_eq!(i16::from_le_bytes([base[2], base[3]]), i16::MIN);
         assert!(mic.is_empty());
+    }
+
+    #[test]
+    fn supresion_de_ruido() {
+        let mut processor = MicProcessor::new(true);
+        // Ruido de fondo: la puerta lo deja casi a cero.
+        let mut quiet = 0i16;
+        for _ in 0..9600 {
+            quiet = quiet.max(processor.process(40).abs());
+        }
+        assert!(quiet < 300, "ruido de fondo: {quiet}");
+        // Voz: un tono de 440 Hz debe pasar claramente.
+        let mut loud = 0i16;
+        for i in 0..9600 {
+            let t = i as f32 / 48_000.0;
+            let sample = ((t * 440.0 * std::f32::consts::TAU).sin() * 12_000.0) as i16;
+            loud = loud.max(processor.process(sample).abs());
+        }
+        assert!(loud > 3_000, "voz: {loud}");
     }
 }
 

@@ -20,6 +20,8 @@ pub struct RecordingRequest {
     pub window: Option<WindowTarget>,
     pub max_duration: Option<Duration>,
     pub max_bytes: Option<u64>,
+    /// Supresión de ruido del micrófono.
+    pub noise_suppression: bool,
 }
 
 /// Miniatura RGBA lista para mostrar en la interfaz.

@@ -158,8 +158,13 @@ impl App {
                   }
                    if self.settings_tab == SettingsTab::General {
                     card(ui, |ui| {
-                        widgets::section_title(ui, "Límites de grabación");
+                        widgets::section_title(ui, "Grabación");
                         ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::rich_text("Cuenta atrás").size(12.0).color(theme::text()));
+                            ui.add(egui::DragValue::new(&mut self.countdown_seconds).speed(1).range(0..=10));
+                            ui.label(i18n::rich_text("segundos · 0 = inmediato").size(11.0).color(theme::dim()));
+                        });
                         ui.horizontal(|ui| {
                             ui.label(i18n::rich_text("Detener a los").size(12.0).color(theme::text()));
                             ui.add(egui::DragValue::new(&mut self.max_minutes).speed(1).range(0..=600));
@@ -262,6 +267,26 @@ impl App {
                                 ui.ctx().request_repaint_after(Duration::from_millis(60));
                             }
                         }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                i18n::rich_text("Supresión de ruido")
+                                    .size(13.0)
+                                    .color(theme::text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut on = self.noise_suppression;
+                                widgets::toggle(ui, &mut on);
+                                if on != self.noise_suppression {
+                                    self.noise_suppression = on;
+                                    self.save_config();
+                                }
+                            });
+                        });
+                        ui.label(
+                            i18n::rich_text("Reduce el ruido de fondo del micrófono.")
+                                .size(11.0)
+                                .color(theme::dim()),
+                        );
                         ui.add_space(8.0);
                         widgets::field_label(ui, "Dispositivo de micrófono");
                         let mut selected_mic = self
@@ -504,6 +529,21 @@ impl App {
                             self.save_config();
                         }
                         ui.add_space(10.0);
+                        widgets::field_label(ui, "Plantilla del nombre");
+                        let template = ui.add(
+                            egui::TextEdit::singleline(&mut self.filename_template)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Grabacion {fecha} {hora}"),
+                        );
+                        ui.label(
+                            i18n::rich_text("Admite {fecha} y {hora} (o {date} y {time}).")
+                                .size(10.5)
+                                .color(theme::dim()),
+                        );
+                        if template.lost_focus() {
+                            self.save_config();
+                        }
+                        ui.add_space(10.0);
                         widgets::field_label(ui, "Próximo archivo");
                         ui.label(
                             i18n::rich_text(self.next_filename())
@@ -524,7 +564,9 @@ impl App {
                             );
                         }
                         let mut remove_index = None;
-                        for (index, item) in self.history.iter().enumerate() {
+                        // Se aparta la lista para poder usar `self` dentro del bucle.
+                        let history = std::mem::take(&mut self.history);
+                        for (index, item) in history.iter().enumerate() {
                             let name = item
                                 .path
                                 .file_name()
@@ -534,29 +576,65 @@ impl App {
                             let date = chrono::DateTime::<chrono::Local>::from(item.modified)
                                 .format("%d/%m %H:%M")
                                 .to_string();
-                            ui.label(
-                                i18n::rich_text(name).font(FontId::monospace(11.0)).color(theme::text()),
-                            );
-                            ui.label(
-                                i18n::rich_text(format!("{date} · {}", fmt_bytes(item.size)))
-                                    .size(10.5)
-                                    .color(theme::dim()),
-                            );
                             ui.horizontal(|ui| {
-                                if widgets::ghost_button(ui, "Abrir", true).clicked() {
-                                    let _ = std::process::Command::new("explorer")
-                                        .arg(&item.path)
-                                        .spawn();
-                                }
-                                if widgets::ghost_button(ui, "Borrar", true).clicked() {
-                                    remove_index = Some(index);
-                                }
+                                history_thumbnail(ui, &mut self.history_textures, item.thumbnail.as_deref());
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        i18n::rich_text(name)
+                                            .font(FontId::monospace(11.0))
+                                            .color(theme::text()),
+                                    );
+                                    let mut details =
+                                        format!("{date} · {}", fmt_bytes(item.size));
+                                    if let Some(duration) = item.duration {
+                                        details.push_str(&format!(
+                                            " · {}",
+                                            fmt_time(Duration::from_secs_f64(duration))
+                                        ));
+                                    }
+                                    if let Some(resolution) = &item.resolution {
+                                        details.push_str(&format!(" · {resolution}"));
+                                    }
+                                    ui.label(
+                                        i18n::rich_text(details)
+                                            .size(10.5)
+                                            .color(theme::dim()),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if widgets::ghost_button(ui, "Abrir", true).clicked() {
+                                            let _ = std::process::Command::new("explorer")
+                                                .arg(&item.path)
+                                                .spawn();
+                                        }
+                                        if widgets::ghost_button(ui, "Carpeta", true).clicked() {
+                                            self.reveal(&item.path);
+                                        }
+                                        if widgets::ghost_button(ui, "Borrar", true).clicked() {
+                                            remove_index = Some(index);
+                                        }
+                                    });
+                                });
                             });
                             widgets::hairline(ui);
                         }
+                        self.history = history;
                         if let Some(index) = remove_index {
                             let path = self.history[index].path.clone();
+                            let stem = path
+                                .file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            if let Some(directory) = path.parent() {
+                                let _ = std::fs::remove_file(
+                                    directory.join(format!("{stem}.grabador.json")),
+                                );
+                                let _ = std::fs::remove_file(
+                                    directory.join(format!("{stem}.mini.png")),
+                                );
+                            }
                             let _ = std::fs::remove_file(path);
+                            self.history_textures.clear();
                             self.last_history_refresh = Instant::now()
                                 .checked_sub(Duration::from_secs(60))
                                 .unwrap_or_else(Instant::now);
@@ -734,5 +812,47 @@ impl App {
                   }
                 });
         });
+    }
+}
+
+/// Dibuja (y cachea) la miniatura de una grabación del historial.
+fn history_thumbnail(
+    ui: &mut egui::Ui,
+    cache: &mut std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
+    path: Option<&Path>,
+) {
+    let size = egui::vec2(96.0, 54.0);
+    let texture = path.and_then(|path| {
+        cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                image::open(path).ok().map(|image| {
+                    let rgba = image.to_rgba8();
+                    let dimensions = [rgba.width() as usize, rgba.height() as usize];
+                    let color = egui::ColorImage::from_rgba_unmultiplied(dimensions, rgba.as_raw());
+                    ui.ctx().load_texture(
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string(),
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    )
+                })
+            })
+            .as_ref()
+    });
+    match texture {
+        Some(texture) => {
+            ui.add(
+                egui::Image::new(egui::load::SizedTexture::new(texture.id(), size))
+                    .rounding(Rounding::same(8.0)),
+            );
+        }
+        None => {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter()
+                .rect_filled(rect, Rounding::same(8.0), theme::card_hover());
+        }
     }
 }

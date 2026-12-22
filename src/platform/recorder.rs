@@ -91,6 +91,8 @@ pub struct RecorderConfig {
     pub capture_microphone: bool,
     /// Nombre del micrófono; `None` = predeterminado.
     pub microphone_device: Option<String>,
+    /// Supresión de ruido del micrófono.
+    pub noise_suppression: bool,
 }
 
 /// Estado compartido entre la interfaz, el hilo de captura y el de audio.
@@ -592,6 +594,7 @@ impl Recorder {
                 config.audio_device.clone(),
                 config.capture_microphone,
                 config.microphone_device.clone(),
+                config.noise_suppression,
             )?)
         } else {
             None
@@ -813,6 +816,7 @@ impl Recorder {
             audio_gain: 1.0,
             capture_microphone: false,
             microphone_device: None,
+            noise_suppression: false,
         })
     }
 }
@@ -834,6 +838,7 @@ impl From<&RecordingRequest> for RecorderConfig {
             audio_gain: request.audio_gain,
             capture_microphone: request.capture_microphone,
             microphone_device: request.microphone_device.clone(),
+            noise_suppression: request.noise_suppression,
         }
     }
 }

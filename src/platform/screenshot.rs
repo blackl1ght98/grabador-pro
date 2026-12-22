@@ -37,6 +37,7 @@ pub fn capture(monitor_index: usize, output_dir: &Path) -> Result<PathBuf> {
         audio_gain: 1.0,
         capture_microphone: false,
         microphone_device: None,
+        noise_suppression: false,
     };
 
     let session = Recorder::start(config)?;

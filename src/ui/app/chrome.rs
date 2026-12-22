@@ -149,3 +149,76 @@ impl App {
         }
     }
 }
+
+impl App {
+    /// Aviso de grabaciones interrumpidas con opción de conservarlas.
+    pub(super) fn recovery_banner(&mut self, ui: &mut egui::Ui) {
+        if self.recoverable.is_empty() {
+            return;
+        }
+        let mut keep: Option<PathBuf> = None;
+        let mut discard: Option<PathBuf> = None;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 4.0, theme::amber());
+                ui.label(
+                    i18n::rich_text("Grabación interrumpida")
+                        .size(13.5)
+                        .color(theme::text()),
+                );
+            });
+            ui.label(
+                i18n::rich_text(
+                    "La app se cerró sin terminar de guardar. El archivo puede estar incompleto.",
+                )
+                .size(11.0)
+                .color(theme::dim()),
+            );
+            for path in &self.recoverable {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
+                            .font(FontId::monospace(10.5))
+                            .color(theme::muted()),
+                    );
+                    if widgets::ghost_button(ui, "Conservar", true).clicked() {
+                        keep = Some(path.clone());
+                    }
+                    if widgets::ghost_button(ui, "Descartar", true).clicked() {
+                        discard = Some(path.clone());
+                    }
+                });
+            }
+        });
+
+        if let Some(path) = keep {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace(".grabando.mp4", " (recuperado).mp4");
+            let target = path.with_file_name(name);
+            match std::fs::rename(&path, &target) {
+                Ok(()) => {
+                    let target_name = target
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    self.notice = Some((
+                        i18n::tr_args("Guardado como {}", &[&target_name]),
+                        Instant::now(),
+                    ));
+                }
+                Err(error) => self.notice = Some((format!("{error}"), Instant::now())),
+            }
+            self.recoverable = find_recoverable(&self.output_dir);
+        }
+        if let Some(path) = discard {
+            let _ = std::fs::remove_file(&path);
+            self.recoverable = find_recoverable(&self.output_dir);
+        }
+    }
+}

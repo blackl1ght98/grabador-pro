@@ -60,6 +60,7 @@ impl App {
     }
     /// Selector de zona a pantalla completa sobre la propia ventana.
     pub(super) fn selector_screen(&mut self, ctx: &egui::Context) {
+        let countdown = self.countdown();
         let Some(overlay) = self.selector.as_mut() else {
             return;
         };
@@ -130,7 +131,7 @@ impl App {
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             overlay.result = Some(None);
                         }
-                        if started.elapsed() >= COUNTDOWN {
+                        if started.elapsed() >= countdown {
                             overlay.result = Some(Some(region));
                         }
                     }
@@ -196,7 +197,7 @@ impl App {
                         );
                     }
                     OverlayStage::Countdown { started, .. } => {
-                        let remaining = COUNTDOWN.saturating_sub(started.elapsed());
+                        let remaining = countdown.saturating_sub(started.elapsed());
                         let number = (remaining.as_secs_f32().ceil() as i32).max(1);
                         painter.circle_filled(
                             screen.center(),

@@ -97,6 +97,22 @@ fn english(text: &str) -> Option<&'static str> {
         "Listo" => "Ready",
         "Cuenta atrás" => "Countdown",
         "Grabando" => "Recording",
+        "Grabación" => "Recording",
+        "segundos · 0 = inmediato" => "seconds · 0 = immediate",
+        "Grabación interrumpida" => "Interrupted recording",
+        "La app se cerró sin terminar de guardar. El archivo puede estar incompleto." => {
+            "The app closed before finishing the save. The file may be incomplete."
+        }
+        "Conservar" => "Keep",
+        "Descartar" => "Discard",
+        "Guardado como {}" => "Saved as {}",
+        "Supresión de ruido" => "Noise suppression",
+        "Reduce el ruido de fondo del micrófono." => "Reduces microphone background noise.",
+        "Plantilla del nombre" => "File name template",
+        "Admite {fecha} y {hora} (o {date} y {time})." => {
+            "Supports {fecha} and {hora} (or {date} and {time})."
+        }
+        "Carpeta" => "Folder",
         "Procesando" => "Processing",
         "Guardado" => "Saved",
         "Error" => "Error",
