@@ -28,6 +28,7 @@ use crate::{
     screenshot, theme,
     updater::{self, Release},
     widgets,
+    window_list::WindowEntry,
 };
 
 const COUNTDOWN: Duration = Duration::from_secs(3);
@@ -141,13 +142,6 @@ struct MonitorInfo {
     name: String,
     width: u32,
     height: u32,
-}
-
-/// Ventana capturable mostrada en el selector.
-#[derive(Clone, PartialEq, Eq)]
-struct WindowEntry {
-    hwnd: isize,
-    title: String,
 }
 
 impl MonitorInfo {
@@ -387,8 +381,8 @@ impl App {
         };
         if let Some(title) = window_title {
             app.window_target = find_window_by_title(&title);
-        }
-        if app.window_target.is_some() {
+            // Aunque la ventana guardada ya no exista, se mantiene el modo
+            // Ventana para poder elegir otra.
             app.capture_mode = AreaMode::Window;
         } else if app.region.is_some() {
             app.capture_mode = AreaMode::Region;
@@ -579,6 +573,13 @@ impl App {
         // El monitor de la interfaz suelta el micrófono antes de que lo abra
         // el hilo de audio de la grabación.
         self.mic_monitor = None;
+        if self.capture_mode == AreaMode::Window && self.window_target.is_none() {
+            self.notice = Some((
+                i18n::t("Elige una ventana para grabar").to_owned(),
+                Instant::now(),
+            ));
+            return;
+        }
         let path = self.output_dir.join(self.next_filename());
         let config = RecorderConfig {
             monitor_index: self.monitor_index,
@@ -1493,30 +1494,7 @@ impl App {
             return;
         }
         self.last_window_refresh = Instant::now();
-        let own_pid = std::process::id();
-        let mut list: Vec<WindowEntry> = Vec::new();
-        if let Ok(windows) = windows_capture::window::Window::enumerate() {
-            for window in windows {
-                let Ok(title) = window.title() else {
-                    continue;
-                };
-                if title.is_empty() || title == HUD_TITLE || title.starts_with("Grabador Pro") {
-                    continue;
-                }
-                if window.process_id().is_ok_and(|pid| pid == own_pid) {
-                    continue;
-                }
-                if list.iter().any(|entry| entry.title == title) {
-                    continue;
-                }
-                list.push(WindowEntry {
-                    hwnd: window.as_raw_hwnd() as isize,
-                    title,
-                });
-            }
-        }
-        list.sort_by_key(|entry| entry.title.to_lowercase());
-        self.window_list = list;
+        self.window_list = crate::window_list::list();
     }
 
     fn window_selector(&mut self, ui: &mut egui::Ui) {
@@ -3252,13 +3230,12 @@ fn set_main_window_capture_affinity(exclude: bool) {
 
 /// Busca una ventana capturable por su título exacto.
 fn find_window_by_title(title: &str) -> Option<WindowTarget> {
-    let windows = windows_capture::window::Window::enumerate().ok()?;
-    windows
+    crate::window_list::list()
         .into_iter()
-        .find(|window| window.title().is_ok_and(|name| name == title))
-        .map(|window| WindowTarget {
-            hwnd: window.as_raw_hwnd() as isize,
-            title: title.to_owned(),
+        .find(|entry| entry.title == title)
+        .map(|entry| WindowTarget {
+            hwnd: entry.hwnd,
+            title: entry.title,
         })
 }
 

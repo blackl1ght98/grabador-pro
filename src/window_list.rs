@@ -1,0 +1,79 @@
+//! Enumeración de las ventanas que se pueden capturar.
+//!
+//! `Window::enumerate` solo comprueba visibilidad básica de Win32, así que
+//! deja pasar ventanas «fantasma»: aplicaciones UWP suspendidas, hosts del
+//! shell y ventanas ocultas que siguen marcadas como visibles. Aquí se
+//! descartan las que DWM tiene «cloaked» (ocultas de verdad), las de tamaño
+//! ridículo y las del propio proceso.
+
+use windows_capture::window::Window;
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+
+/// Ventana capturable mostrada en el selector.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WindowEntry {
+    pub hwnd: isize,
+    pub title: String,
+}
+
+/// Tamaño mínimo para considerar que una ventana es algo que se pueda grabar.
+const MIN_WIDTH: i32 = 64;
+const MIN_HEIGHT: i32 = 32;
+
+/// Lista ordenada de ventanas abiertas y capturables en este momento.
+pub fn list() -> Vec<WindowEntry> {
+    let own_pid = std::process::id();
+    let mut list: Vec<WindowEntry> = Vec::new();
+    if let Ok(windows) = Window::enumerate() {
+        for window in windows {
+            if window.process_id().is_ok_and(|pid| pid == own_pid) {
+                continue;
+            }
+            let Ok(title) = window.title() else {
+                continue;
+            };
+            if title.is_empty() || !is_capturable(&window) {
+                continue;
+            }
+            if list.iter().any(|entry| entry.title == title) {
+                continue;
+            }
+            list.push(WindowEntry {
+                hwnd: window.as_raw_hwnd() as isize,
+                title,
+            });
+        }
+    }
+    list.sort_by_key(|entry| entry.title.to_lowercase());
+    list
+}
+
+fn is_capturable(window: &Window) -> bool {
+    if !window.is_valid() {
+        return false;
+    }
+    let (Ok(width), Ok(height)) = (window.width(), window.height()) else {
+        return false;
+    };
+    if width < MIN_WIDTH || height < MIN_HEIGHT {
+        return false;
+    }
+    !is_cloaked(window.as_raw_hwnd())
+}
+
+/// DWM marca con `DWMWA_CLOAKED` las ventanas que no se ven aunque Win32
+/// diga que son visibles (UWP suspendidas, hosts ocultos, escritorios
+/// virtuales…).
+fn is_cloaked(raw_hwnd: *mut std::ffi::c_void) -> bool {
+    let mut cloaked: u32 = 0;
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            raw_hwnd as _,
+            DWMWA_CLOAKED as u32,
+            std::ptr::addr_of_mut!(cloaked) as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    // Si DWM no responde, se deja la ventana en la lista.
+    result == 0 && cloaked != 0
+}

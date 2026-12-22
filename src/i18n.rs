@@ -120,6 +120,7 @@ fn english(text: &str) -> Option<&'static str> {
         "Actualizar lista" => "Refresh list",
         "Elige una ventana…" => "Choose a window…",
         "No hay ventanas disponibles." => "No windows available.",
+        "Elige una ventana para grabar" => "Choose a window to record",
 
         // -- Transporte y vista previa -------------------------------------
         "Grabar pantalla" => "Record screen",

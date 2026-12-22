@@ -14,6 +14,7 @@ mod theme;
 mod tray;
 mod updater;
 mod widgets;
+mod window_list;
 
 use std::{path::PathBuf, time::Duration};
 
@@ -63,17 +64,8 @@ fn main() -> eframe::Result {
     }
 
     if args.iter().any(|a| a == "--list-windows") {
-        match windows_capture::window::Window::enumerate() {
-            Ok(windows) => {
-                for window in windows {
-                    if let Ok(title) = window.title()
-                        && !title.is_empty()
-                    {
-                        println!("{title}");
-                    }
-                }
-            }
-            Err(error) => println!("ERROR: {error}"),
+        for entry in window_list::list() {
+            println!("{}", entry.title);
         }
         return Ok(());
     }

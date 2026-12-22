@@ -1,6 +1,6 @@
 [package]
 name = "grabador-pro"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "Grabador de pantalla con audio del sistema para Windows"
 
@@ -15,7 +15,7 @@ rfd = "0.18.0"
 serde_json = "1.0.157"
 wasapi = "0.28.0"
 windows-capture = "2.0.1"
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Dwm", "Win32_Foundation"] }
 
 [build-dependencies]
 winresource = "0.1"
@@ -30,3 +30,4 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
