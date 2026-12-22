@@ -147,6 +147,12 @@ fn english(text: &str) -> Option<&'static str> {
         "Arrastra los trazos y los extremos del recorte." => {
             "Drag the strokes and the trim handles."
         }
+        "Cortes" => "Cuts",
+        "Cortar" => "Cut",
+        "Arrastra en la línea de tiempo para marcar el tramo que se elimina." => {
+            "Drag on the timeline to mark the segment to remove."
+        }
+        "Se eliminan {} s" => "Removed: {} s",
         "Resaltar clics" => "Highlight clicks",
         "Dibuja un anillo al hacer clic durante la grabación." => {
             "Draws a ring on each click while recording."

@@ -4,4 +4,5 @@
 pub mod annotation;
 pub mod capture;
 pub mod config;
+pub mod edit;
 pub mod recording;

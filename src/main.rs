@@ -109,6 +109,20 @@ fn main() -> eframe::Result {
             .get(position + 2)
             .map(PathBuf::from)
             .unwrap_or_else(|| input.with_file_name("edicion.mp4"));
+        let cut = args
+            .iter()
+            .position(|a| a == "--cut")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|value| {
+                let parts: Vec<f64> = value
+                    .split(',')
+                    .filter_map(|part| part.trim().parse().ok())
+                    .collect();
+                (parts.len() == 2).then(|| domain::edit::Cut {
+                    start: parts[0],
+                    end: parts[1],
+                })
+            });
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let stroke = platform::media::TimedStroke {
             stroke: domain::annotation::Stroke {
@@ -126,6 +140,7 @@ fn main() -> eframe::Result {
             start: 0.0,
             end: 600.0,
             strokes: vec![stroke],
+            cuts: cut.into_iter().collect(),
             progress,
         }) {
             Ok(path) => println!("OK {}", path.display()),

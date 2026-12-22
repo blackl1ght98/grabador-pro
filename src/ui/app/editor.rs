@@ -63,6 +63,11 @@ pub(super) struct EditorState {
     view_start: f64,
     /// Trazo seleccionado en la línea de tiempo o la lista.
     selected: Option<usize>,
+    /// Tramos que se eliminan al exportar.
+    cuts: Vec<crate::domain::edit::Cut>,
+    cut_mode: bool,
+    cut_drag: Option<(f64, f64)>,
+    selected_cut: Option<usize>,
     /// Qué se está arrastrando en la línea de tiempo.
     timeline_drag: Option<TimelineDrag>,
     export: Option<ExportJob>,
@@ -91,6 +96,10 @@ impl EditorState {
             zoom: 1.0,
             view_start: 0.0,
             selected: None,
+            cuts: Vec::new(),
+            cut_mode: false,
+            cut_drag: None,
+            selected_cut: None,
             timeline_drag: None,
             export: None,
             audio: None,
@@ -188,6 +197,15 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         if editor.playhead < editor.view_start || editor.playhead > editor.view_start + span {
             editor.view_start =
                 (editor.playhead - span * 0.2).clamp(0.0, (editor.duration() - span).max(0.0));
+        }
+        // Durante la reproducción se saltan los tramos cortados.
+        for cut in &editor.cuts {
+            if cut.contains(editor.playhead) {
+                editor.playhead = cut.end;
+                let target = editor.playhead;
+                advance_to(editor, ui.ctx(), target);
+                break;
+            }
         }
         if editor.playhead >= editor.trim_end {
             editor.playing = false;
@@ -391,7 +409,10 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
     // --- Interacción: elegir qué se arrastra ---
     if let Some(position) = response.interact_pointer_pos() {
         let x = position.x;
-        if response.drag_started() {
+        if response.drag_started() && editor.cut_mode {
+            let seconds = from_x(x);
+            editor.cut_drag = Some((seconds, seconds));
+        } else if response.drag_started() {
             let near = |value: f64| (to_x(value) - x).abs() < 8.0;
             let mut hit: Option<(usize, f64)> = None;
             for (index, timed) in editor.strokes.iter().enumerate().rev() {
@@ -424,42 +445,24 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
         }
 
         if response.dragged() {
-            let seconds = from_x(x);
-            match editor.timeline_drag {
-                Some(TimelineDrag::Playhead) => {
-                    editor.playhead = seconds.clamp(editor.trim_start, editor.trim_end);
-                }
-                Some(TimelineDrag::TrimStart) => {
-                    editor.trim_start = seconds.min(editor.trim_end - 0.5).max(0.0);
-                    editor.playhead = editor.playhead.max(editor.trim_start);
-                }
-                Some(TimelineDrag::TrimEnd) => {
-                    editor.trim_end = seconds.max(editor.trim_start + 0.5).min(duration);
-                    editor.playhead = editor.playhead.min(editor.trim_end);
-                }
-                Some(TimelineDrag::MoveStroke(index, offset)) => {
-                    if let Some(timed) = editor.strokes.get_mut(index) {
-                        let length = (timed.end - timed.start).max(0.2);
-                        let start = (seconds - offset).clamp(0.0, (duration - length).max(0.0));
-                        timed.start = start;
-                        timed.end = start + length;
-                    }
-                }
-                Some(TimelineDrag::ResizeStart(index)) => {
-                    if let Some(timed) = editor.strokes.get_mut(index) {
-                        timed.start = seconds.clamp(0.0, timed.end - 0.2);
-                    }
-                }
-                Some(TimelineDrag::ResizeEnd(index)) => {
-                    if let Some(timed) = editor.strokes.get_mut(index) {
-                        timed.end = seconds.clamp(timed.start + 0.2, duration);
-                    }
-                }
-                None => {}
+            if let Some((anchor, _)) = editor.cut_drag {
+                editor.cut_drag = Some((anchor, from_x(x)));
+            } else {
+                apply_timeline_drag(editor, from_x(x), duration);
             }
         }
 
         if response.drag_stopped() {
+            if let Some((a, b)) = editor.cut_drag.take() {
+                let cut = crate::domain::edit::Cut {
+                    start: a.min(b),
+                    end: a.max(b),
+                };
+                if cut.length() > 0.1 {
+                    editor.cuts.push(cut);
+                    editor.cuts = crate::domain::edit::normalize(&editor.cuts);
+                }
+            }
             if editor.timeline_drag == Some(TimelineDrag::Playhead) {
                 let target = editor.playhead;
                 seek_to(editor, ui.ctx(), target);
@@ -481,6 +484,28 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
         egui::pos2(to_x(editor.trim_end), rect.bottom()),
     );
     painter.rect_filled(trim, Rounding::same(6.0), theme::card_hover());
+    // Tramos cortados (se eliminan al exportar).
+    for (index, cut) in editor.cuts.iter().enumerate() {
+        let band = Rect::from_min_max(
+            egui::pos2(to_x(cut.start), rect.top() + 2.0),
+            egui::pos2(to_x(cut.end), rect.bottom() - 2.0),
+        );
+        painter.rect_filled(band, Rounding::same(4.0), theme::rec().gamma_multiply(0.30));
+        if editor.selected_cut == Some(index) {
+            painter.rect_stroke(
+                band,
+                Rounding::same(4.0),
+                PaintStroke::new(1.0_f32, theme::rec()),
+            );
+        }
+    }
+    if let Some((a, b)) = editor.cut_drag {
+        let band = Rect::from_min_max(
+            egui::pos2(to_x(a.min(b)), rect.top() + 2.0),
+            egui::pos2(to_x(a.max(b)), rect.bottom() - 2.0),
+        );
+        painter.rect_filled(band, Rounding::same(4.0), theme::rec().gamma_multiply(0.5));
+    }
     // Agarres del recorte.
     for value in [editor.trim_start, editor.trim_end] {
         painter.rect_filled(
@@ -666,6 +691,73 @@ fn tools_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
         }
     }
 
+    ui.add_space(8.0);
+    widgets::hairline(ui);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(i18n::rich_text("Cortes").size(11.0).color(theme::muted()));
+        if ui
+            .selectable_label(editor.cut_mode, i18n::t("Cortar"))
+            .clicked()
+        {
+            editor.cut_mode = !editor.cut_mode;
+        }
+    });
+    ui.label(
+        i18n::rich_text("Arrastra en la línea de tiempo para marcar el tramo que se elimina.")
+            .size(10.0)
+            .color(theme::dim()),
+    );
+    let selected_cut = editor.selected_cut;
+    let mut select_cut = None;
+    let mut remove_cut = None;
+    for (index, cut) in editor.cuts.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(selected_cut == Some(index), "■")
+                .clicked()
+            {
+                select_cut = Some(index);
+            }
+            let end = cut.end;
+            ui.add(
+                egui::DragValue::new(&mut cut.start)
+                    .speed(0.1)
+                    .range(0.0..=end)
+                    .suffix(" s"),
+            );
+            let start = cut.start;
+            ui.add(
+                egui::DragValue::new(&mut cut.end)
+                    .speed(0.1)
+                    .range(start..=duration)
+                    .suffix(" s"),
+            );
+            if widgets::ghost_button(ui, "×", true).clicked() {
+                remove_cut = Some(index);
+            }
+        });
+    }
+    if let Some(index) = select_cut {
+        editor.selected_cut = Some(index);
+    }
+    if let Some(index) = remove_cut {
+        editor.cuts.remove(index);
+        editor.selected_cut = None;
+        editor.cuts = crate::domain::edit::normalize(&editor.cuts);
+    }
+    let removed = crate::domain::edit::total_length(&editor.cuts);
+    if removed > 0.0 {
+        ui.label(
+            i18n::rich_text(i18n::tr_args(
+                "Se eliminan {} s",
+                &[&format!("{removed:.1}")],
+            ))
+            .size(10.0)
+            .color(theme::amber()),
+        );
+    }
+
     ui.label(
         i18n::rich_text("Se dibuja al reproducir: el trazo dura 3 s desde el cabezal.")
             .size(10.0)
@@ -769,6 +861,13 @@ fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
 
 /// Salta a un instante: hacia delante decodifica, hacia atrás reabre.
 fn seek_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
+    // Un instante cortado no se puede previsualizar: se salta al final.
+    let target = editor
+        .cuts
+        .iter()
+        .find(|cut| cut.contains(target))
+        .map(|cut| cut.end)
+        .unwrap_or(target);
     editor.playhead = target;
     if target < editor.frame_time {
         match VideoDecoder::open(&editor.path) {
@@ -832,6 +931,7 @@ fn start_export(editor: &mut EditorState) {
         output,
         start: editor.trim_start,
         end: editor.trim_end,
+        cuts: editor.cuts.clone(),
         strokes: editor
             .strokes
             .iter()
@@ -1060,4 +1160,40 @@ fn zoom_by(editor: &mut EditorState, factor: f64) {
     editor.zoom = (editor.zoom * factor).clamp(1.0, 16.0);
     let span = duration / editor.zoom;
     editor.view_start = (editor.playhead - anchor * span).clamp(0.0, (duration - span).max(0.0));
+}
+
+/// Aplica el arrastre en curso sobre trazos o recorte.
+fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64) {
+    match editor.timeline_drag {
+        Some(TimelineDrag::Playhead) => {
+            editor.playhead = seconds.clamp(editor.trim_start, editor.trim_end);
+        }
+        Some(TimelineDrag::TrimStart) => {
+            editor.trim_start = seconds.min(editor.trim_end - 0.5).max(0.0);
+            editor.playhead = editor.playhead.max(editor.trim_start);
+        }
+        Some(TimelineDrag::TrimEnd) => {
+            editor.trim_end = seconds.max(editor.trim_start + 0.5).min(duration);
+            editor.playhead = editor.playhead.min(editor.trim_end);
+        }
+        Some(TimelineDrag::MoveStroke(index, offset)) => {
+            if let Some(timed) = editor.strokes.get_mut(index) {
+                let length = (timed.end - timed.start).max(0.2);
+                let start = (seconds - offset).clamp(0.0, (duration - length).max(0.0));
+                timed.start = start;
+                timed.end = start + length;
+            }
+        }
+        Some(TimelineDrag::ResizeStart(index)) => {
+            if let Some(timed) = editor.strokes.get_mut(index) {
+                timed.start = seconds.clamp(0.0, timed.end - 0.2);
+            }
+        }
+        Some(TimelineDrag::ResizeEnd(index)) => {
+            if let Some(timed) = editor.strokes.get_mut(index) {
+                timed.end = seconds.clamp(timed.start + 0.2, duration);
+            }
+        }
+        None => {}
+    }
 }

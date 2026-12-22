@@ -331,6 +331,8 @@ pub struct TimedStroke {
 }
 
 pub struct ExportOptions {
+    /// Tramos que se eliminan del vídeo final.
+    pub cuts: Vec<crate::domain::edit::Cut>,
     pub input: PathBuf,
     pub output: PathBuf,
     pub start: f64,
@@ -366,7 +368,8 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
 
     let start_ticks = (options.start * 10_000_000.0) as i64;
     let end_ticks = (options.end * 10_000_000.0) as i64;
-    let total = (options.end - options.start).max(0.1);
+    let cuts = crate::domain::edit::normalize(&options.cuts);
+    let total = ((options.end - options.start) - crate::domain::edit::total_length(&cuts)).max(0.1);
 
     loop {
         match decoder.next_sample() {
@@ -379,6 +382,10 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
                     break;
                 }
                 let seconds = ticks as f64 / 10_000_000.0;
+                let Some(output_seconds) = crate::domain::edit::mapped_time(seconds, &cuts) else {
+                    // Tramo cortado: no se codifica.
+                    continue;
+                };
                 let mut buffer = frame.bgra_bottom_up(width, height);
                 for timed in &options.strokes {
                     if seconds >= timed.start && seconds <= timed.end {
@@ -391,14 +398,18 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
                     }
                 }
                 encoder
-                    .send_frame_buffer(&buffer, ticks - start_ticks)
+                    .send_frame_buffer(&buffer, (output_seconds * 10_000_000.0) as i64)
                     .map_err(|error| anyhow!("Error al codificar la edición: {error}"))?;
-                let percent = ((seconds - options.start) / total * 100.0).clamp(0.0, 100.0);
+                let percent = ((output_seconds - options.start) / total * 100.0).clamp(0.0, 100.0);
                 options.progress.store(percent as u32, Ordering::Relaxed);
             }
             Ok(Sample::Audio { timestamp, bytes }) => {
                 let ticks = timestamp.as_nanos() as i64 / 100;
                 if ticks < start_ticks || ticks > end_ticks {
+                    continue;
+                }
+                let seconds = ticks as f64 / 10_000_000.0;
+                if crate::domain::edit::mapped_time(seconds, &cuts).is_none() {
                     continue;
                 }
                 encoder
