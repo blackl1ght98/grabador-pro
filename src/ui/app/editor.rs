@@ -27,6 +27,16 @@ pub(super) struct EditorStroke {
     end: f64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TimelineDrag {
+    Playhead,
+    MoveStroke(usize, f64),
+    ResizeStart(usize),
+    ResizeEnd(usize),
+    TrimStart,
+    TrimEnd,
+}
+
 struct ExportJob {
     progress: Arc<AtomicU32>,
     receiver: Receiver<Result<PathBuf, String>>,
@@ -48,6 +58,10 @@ pub(super) struct EditorState {
     current: Option<Stroke>,
     trim_start: f64,
     trim_end: f64,
+    /// Trazo seleccionado en la línea de tiempo o la lista.
+    selected: Option<usize>,
+    /// Qué se está arrastrando en la línea de tiempo.
+    timeline_drag: Option<TimelineDrag>,
     export: Option<ExportJob>,
     audio: Option<AudioPlayback>,
     exported: Option<PathBuf>,
@@ -71,6 +85,8 @@ impl EditorState {
             current: None,
             trim_start: 0.0,
             trim_end: 0.0,
+            selected: None,
+            timeline_drag: None,
             export: None,
             audio: None,
             exported: None,
@@ -134,11 +150,12 @@ impl App {
 fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     let mut close = false;
     // Atajos del editor: espacio reproducir/pausar, F8 deshacer, F9 exportar.
-    let (space, undo_key, export_key) = ui.input(|input| {
+    let (space, undo_key, export_key, delete_key) = ui.input(|input| {
         (
             input.key_pressed(egui::Key::Space),
             input.key_pressed(egui::Key::F8),
             input.key_pressed(egui::Key::F9),
+            input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace),
         )
     });
     if space {
@@ -146,6 +163,11 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     }
     if undo_key {
         editor.strokes.pop();
+        editor.selected = None;
+    }
+    if delete_key && let Some(index) = editor.selected {
+        editor.strokes.remove(index);
+        editor.selected = None;
     }
     if export_key && editor.export.is_none() {
         start_export(editor);
@@ -344,28 +366,144 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
 fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration().max(0.1);
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click_and_drag());
+    let to_x = |seconds: f64| rect.left() + (seconds / duration) as f32 * rect.width();
+    let from_x =
+        |x: f32| (((x - rect.left()) / rect.width()) as f64 * duration).clamp(0.0, duration);
+
+    // --- Interacción: elegir qué se arrastra ---
+    if let Some(position) = response.interact_pointer_pos() {
+        let x = position.x;
+        if response.drag_started() {
+            let near = |value: f64| (to_x(value) - x).abs() < 8.0;
+            let mut hit: Option<(usize, f64)> = None;
+            for (index, timed) in editor.strokes.iter().enumerate().rev() {
+                let left = to_x(timed.start);
+                let right = to_x(timed.end).max(left + 3.0);
+                if x >= left - 3.0 && x <= right + 3.0 {
+                    hit = Some((index, from_x(x) - timed.start));
+                    break;
+                }
+            }
+            editor.timeline_drag = if near(editor.trim_start) {
+                Some(TimelineDrag::TrimStart)
+            } else if near(editor.trim_end) {
+                Some(TimelineDrag::TrimEnd)
+            } else if let Some((index, offset)) = hit {
+                editor.selected = Some(index);
+                let left = to_x(editor.strokes[index].start);
+                let right = to_x(editor.strokes[index].end).max(left + 3.0);
+                if (x - left).abs() < 6.0 {
+                    Some(TimelineDrag::ResizeStart(index))
+                } else if (x - right).abs() < 6.0 {
+                    Some(TimelineDrag::ResizeEnd(index))
+                } else {
+                    Some(TimelineDrag::MoveStroke(index, offset))
+                }
+            } else {
+                editor.selected = None;
+                Some(TimelineDrag::Playhead)
+            };
+        }
+
+        if response.dragged() {
+            let seconds = from_x(x);
+            match editor.timeline_drag {
+                Some(TimelineDrag::Playhead) => {
+                    editor.playhead = seconds.clamp(editor.trim_start, editor.trim_end);
+                }
+                Some(TimelineDrag::TrimStart) => {
+                    editor.trim_start = seconds.min(editor.trim_end - 0.5).max(0.0);
+                    editor.playhead = editor.playhead.max(editor.trim_start);
+                }
+                Some(TimelineDrag::TrimEnd) => {
+                    editor.trim_end = seconds.max(editor.trim_start + 0.5).min(duration);
+                    editor.playhead = editor.playhead.min(editor.trim_end);
+                }
+                Some(TimelineDrag::MoveStroke(index, offset)) => {
+                    if let Some(timed) = editor.strokes.get_mut(index) {
+                        let length = (timed.end - timed.start).max(0.2);
+                        let start = (seconds - offset).clamp(0.0, (duration - length).max(0.0));
+                        timed.start = start;
+                        timed.end = start + length;
+                    }
+                }
+                Some(TimelineDrag::ResizeStart(index)) => {
+                    if let Some(timed) = editor.strokes.get_mut(index) {
+                        timed.start = seconds.clamp(0.0, timed.end - 0.2);
+                    }
+                }
+                Some(TimelineDrag::ResizeEnd(index)) => {
+                    if let Some(timed) = editor.strokes.get_mut(index) {
+                        timed.end = seconds.clamp(timed.start + 0.2, duration);
+                    }
+                }
+                None => {}
+            }
+        }
+
+        if response.drag_stopped() {
+            if editor.timeline_drag == Some(TimelineDrag::Playhead) {
+                let target = editor.playhead;
+                seek_to(editor, ui.ctx(), target);
+            }
+            editor.timeline_drag = None;
+        }
+
+        if response.clicked() {
+            let target = from_x(x).clamp(editor.trim_start, editor.trim_end);
+            seek_to(editor, ui.ctx(), target);
+        }
+    }
+
+    // --- Dibujo ---
     let painter = ui.painter();
     painter.rect_filled(rect, Rounding::same(8.0), theme::ink());
-    let to_x = |seconds: f64| rect.left() + (seconds / duration) as f32 * rect.width();
-    // Zona de recorte.
     let trim = Rect::from_min_max(
         egui::pos2(to_x(editor.trim_start), rect.top()),
         egui::pos2(to_x(editor.trim_end), rect.bottom()),
     );
     painter.rect_filled(trim, Rounding::same(6.0), theme::card_hover());
-    // Ventanas de cada trazo.
-    for timed in &editor.strokes {
-        let start = to_x(timed.start);
-        let end = to_x(timed.end).max(start + 3.0);
+    // Agarres del recorte.
+    for value in [editor.trim_start, editor.trim_end] {
         painter.rect_filled(
-            Rect::from_min_max(
-                egui::pos2(start, rect.center().y - 4.0),
-                egui::pos2(end, rect.center().y + 4.0),
+            Rect::from_center_size(
+                egui::pos2(to_x(value), rect.center().y),
+                egui::vec2(5.0, 24.0),
             ),
             Rounding::same(2.0),
-            theme::amber().gamma_multiply(0.8),
+            theme::teal().gamma_multiply(0.8),
         );
+    }
+    // Ventanas de cada trazo.
+    for (index, timed) in editor.strokes.iter().enumerate() {
+        let start = to_x(timed.start);
+        let end = to_x(timed.end).max(start + 3.0);
+        let block = Rect::from_min_max(
+            egui::pos2(start, rect.center().y - 6.0),
+            egui::pos2(end, rect.center().y + 6.0),
+        );
+        let color = Color32::from_rgb(
+            timed.stroke.color[0],
+            timed.stroke.color[1],
+            timed.stroke.color[2],
+        );
+        painter.rect_filled(
+            block,
+            Rounding::same(2.0),
+            color.gamma_multiply(if editor.selected == Some(index) {
+                1.0
+            } else {
+                0.65
+            }),
+        );
+        if editor.selected == Some(index) {
+            painter.rect_stroke(
+                block.expand(1.0),
+                Rounding::same(3.0),
+                PaintStroke::new(1.0_f32, theme::text()),
+            );
+        }
     }
     // Cabezal.
     let x = to_x(editor.playhead);
@@ -373,18 +511,6 @@ fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
         [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
         PaintStroke::new(2.0_f32, theme::teal()),
     );
-
-    if let Some(position) = response.interact_pointer_pos() {
-        let target = (((position.x - rect.left()) / rect.width()) as f64 * duration)
-            .clamp(editor.trim_start, editor.trim_end);
-        if response.clicked() || response.drag_stopped() {
-            seek_to(editor, ui.ctx(), target);
-        } else if response.dragged() {
-            // Mientras se arrastra solo se mueve el cabezal; decodificar al
-            // soltar evita tirones.
-            editor.playhead = target;
-        }
-    }
 }
 
 fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
@@ -465,11 +591,64 @@ fn tools_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         if widgets::ghost_button(ui, "Deshacer", true).clicked() {
             editor.strokes.pop();
+            editor.selected = None;
         }
         if widgets::ghost_button(ui, "Borrar todo", true).clicked() {
             editor.strokes.clear();
+            editor.selected = None;
         }
     });
+
+    ui.add_space(6.0);
+    ui.label(i18n::rich_text("Trazos").size(11.0).color(theme::muted()));
+    let duration = editor.duration();
+    let selected = editor.selected;
+    let mut select = None;
+    let mut remove = None;
+    for (index, timed) in editor.strokes.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let color = timed.stroke.color;
+            let (rect, click) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::click());
+            ui.painter().circle_filled(
+                rect.center(),
+                4.5,
+                Color32::from_rgb(color[0], color[1], color[2]),
+            );
+            if click.clicked() {
+                select = Some(index);
+            }
+            if selected == Some(index) {
+                ui.label(i18n::rich_text("•").color(theme::teal()));
+            }
+            let end = timed.end;
+            ui.add(
+                egui::DragValue::new(&mut timed.start)
+                    .speed(0.1)
+                    .range(0.0..=end)
+                    .suffix(" s"),
+            );
+            let start = timed.start;
+            ui.add(
+                egui::DragValue::new(&mut timed.end)
+                    .speed(0.1)
+                    .range(start..=duration)
+                    .suffix(" s"),
+            );
+            if widgets::ghost_button(ui, "×", true).clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = select {
+        editor.selected = Some(index);
+    }
+    if let Some(index) = remove {
+        editor.strokes.remove(index);
+        if editor.selected == Some(index) {
+            editor.selected = None;
+        }
+    }
+
     ui.label(
         i18n::rich_text("Se dibuja al reproducir: el trazo dura 3 s desde el cabezal.")
             .size(10.0)
@@ -486,7 +665,7 @@ fn tools_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
     ui.add_space(8.0);
     widgets::section_title(ui, "Recorte");
     ui.add_space(4.0);
-    let duration = editor.duration() as f32;
+    let duration = editor.duration();
     ui.horizontal(|ui| {
         ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
         ui.add(
@@ -501,7 +680,7 @@ fn tools_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
         ui.add(
             egui::DragValue::new(&mut editor.trim_end)
                 .speed(0.1)
-                .range(editor.trim_start as f32..=duration)
+                .range(editor.trim_start..=duration)
                 .suffix(" s"),
         );
     });
@@ -611,8 +790,6 @@ fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
     } else {
         rgba
     };
-    let mean =
-        data.chunks_exact(4).map(|px| px[0] as u64).sum::<u64>() / (data.len() / 4).max(1) as u64;
     let image = egui::ColorImage::from_rgba_unmultiplied([target_width, target_height], &data);
     match &mut editor.texture {
         Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),

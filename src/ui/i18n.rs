@@ -140,6 +140,7 @@ fn english(text: &str) -> Option<&'static str> {
         "Atajos: Espacio reproducir/pausar · F8 deshacer · F9 exportar." => {
             "Shortcuts: Space play/pause · F8 undo · F9 export."
         }
+        "Trazos" => "Strokes",
         "Resaltar clics" => "Highlight clicks",
         "Dibuja un anillo al hacer clic durante la grabación." => {
             "Draws a ring on each click while recording."
