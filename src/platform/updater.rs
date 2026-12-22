@@ -9,6 +9,8 @@ use std::{
 use serde_json::Value;
 use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
+use super::diagnostics::diag;
+
 const LATEST_URL: &str = "https://api.github.com/repos/blackl1ght98/grabador-pro/releases/latest";
 const USER_AGENT: &str = "Grabador-Pro-Updater";
 
@@ -183,7 +185,13 @@ pub fn download_and_schedule(release: &Release) -> Result<PathBuf, String> {
         .map_err(|error| format!("No se pudo preparar la actualización: {error}"))?;
 
     if needs_elevation {
-        run_elevated(&script)?;
+        if let Err(error) = run_elevated(&script) {
+            // No se deja basura si el permiso no se concedió.
+            let _ = fs::remove_file(&pending);
+            let _ = fs::remove_file(&script);
+            diag!("Actualización sin permiso de administrador: {error}");
+            return Err(error);
+        }
     } else {
         Command::new("cmd")
             .args(["/C", "start", "", "/MIN", script.to_string_lossy().as_ref()])
@@ -214,22 +222,18 @@ fn run_elevated(script: &std::path::Path) -> Result<(), String> {
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
-    let parent = script.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let name = script
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "actualizar-grabador.bat".to_owned());
     let verb = wide("runas");
     let file = wide("cmd.exe");
-    let params = wide(&format!("/C {name}"));
-    let directory = wide(&parent.display().to_string());
+    // Ruta absoluta entre comillas: no depende del directorio de trabajo del
+    // proceso elevado (que puede no ser accesible con otras credenciales).
+    let params = wide(&format!("/C call \"{}\"", script.display()));
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
             file.as_ptr(),
             params.as_ptr(),
-            directory.as_ptr(),
+            std::ptr::null(),
             SW_SHOWNORMAL,
         )
     } as isize;

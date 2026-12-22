@@ -42,6 +42,11 @@ Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\ARCHITECTURE.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
+[Dirs]
+; La app se actualiza sola: el usuario que la instala debe poder escribir en su
+; carpeta para que el actualizador no tenga que pedir administrador cada vez.
+Name: "{app}"; Permissions: users-modify
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Desinstalar {#MyAppName}"; Filename: "{uninstallexe}"

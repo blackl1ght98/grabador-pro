@@ -286,7 +286,13 @@ fn english(text: &str) -> Option<&'static str> {
         "Se instalará al cerrar la app (con permiso si hace falta) y se abrirá sola." => {
             "It will install when the app closes (asking for permission if needed) and reopen itself."
         }
+        "Se instalará al cerrar la app y se abrirá sola. Si Windows pide permiso de administrador, acéptalo." => {
+            "It will install when the app closes and reopen itself. If Windows asks for administrator permission, accept it."
+        }
         "Descargando actualización…" => "Downloading update…",
+        "Descargando y preparando… si Windows pide permiso, acéptalo." => {
+            "Downloading and preparing… if Windows asks for permission, accept it."
+        }
         "Actualización preparada. Cerrando e instalando…" => {
             "Update ready. Closing and installing…"
         }

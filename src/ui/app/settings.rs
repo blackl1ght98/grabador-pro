@@ -690,7 +690,7 @@ impl App {
                                 ui.add_space(3.0);
                                 ui.label(
                                     i18n::rich_text(
-                                        "Se instalará al cerrar la app (con permiso si hace falta) y se abrirá sola.",
+                                        "Se instalará al cerrar la app y se abrirá sola. Si Windows pide permiso de administrador, acéptalo.",
                                     )
                                     .size(10.5)
                                     .color(theme::dim()),
@@ -700,9 +700,11 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(
-                                        i18n::rich_text("Descargando actualización…")
-                                            .size(11.0)
-                                            .color(theme::muted()),
+                                        i18n::rich_text(
+                                            "Descargando y preparando… si Windows pide permiso, acéptalo.",
+                                        )
+                                        .size(11.0)
+                                        .color(theme::muted()),
                                     );
                                 });
                             }
