@@ -111,9 +111,8 @@ impl App {
             .id(egui::Id::new("ventana-editor"))
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
-            .default_size(egui::vec2(980.0, 660.0))
-            .min_size(egui::vec2(820.0, 540.0))
+            .resizable(false)
+            .fixed_size(egui::vec2(960.0, 640.0))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .frame(
                 egui::Frame::none()
@@ -598,7 +597,7 @@ fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
     // Se reduce antes de subir: mover 8 MB por fotograma a 60 fps provoca
     // tirones y la vista previa no necesita la resolución completa.
     let (width, height) = (info.width as usize, info.height as usize);
-    let step = (width / 1280).max(1);
+    let step = width.div_ceil(1280).max(1);
     let (target_width, target_height) = (width.div_ceil(step), height.div_ceil(step));
     let data = if step > 1 {
         let mut small = Vec::with_capacity(target_width * target_height * 4);
