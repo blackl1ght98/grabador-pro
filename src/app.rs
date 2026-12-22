@@ -106,6 +106,8 @@ pub struct App {
     /// La ventana se minimizó al empezar la grabación de una zona y hay que
     /// restaurarla al terminar.
     minimized_while_recording: bool,
+    /// Altura medida del panel de captura, para reservar espacio exacto.
+    capture_height: f32,
     settings_open: bool,
     settings_tab: SettingsTab,
     light_theme: bool,
@@ -371,6 +373,7 @@ impl App {
             update_rx: None,
             hud: None,
             minimized_while_recording: false,
+            capture_height: 220.0,
             settings_open: false,
             settings_tab: SettingsTab::General,
             light_theme: config.light_theme,
@@ -1549,7 +1552,8 @@ impl App {
     }
 
     /// Opciones de captura, ahora en el panel principal (fuera de Ajustes).
-    fn capture_panel(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    /// Devuelve la altura ocupada para que la vista previa se ajuste.
+    fn capture_panel(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) -> f32 {
         let selecting = self.screenshot_session.is_some() || self.selector.is_some();
         let locked = matches!(
             self.phase,
@@ -1748,13 +1752,11 @@ impl App {
                     self.window_selector(ui);
                 }
             });
-        });
+        })
     }
 
-    fn preview(&self, ui: &mut egui::Ui) {
+    fn preview(&self, ui: &mut egui::Ui, height: f32) {
         let width = ui.available_width();
-        let max_height = (ui.available_height() - 320.0).max(180.0);
-        let height = (width * 9.0 / 16.0).clamp(220.0, max_height);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
         ui.painter().rect(
@@ -2958,6 +2960,19 @@ impl eframe::App for App {
             }
         }
 
+        egui::TopBottomPanel::bottom("transporte")
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::ink())
+                    .inner_margin(egui::Margin {
+                        left: 26.0,
+                        right: 18.0,
+                        top: 2.0,
+                        bottom: 14.0,
+                    }),
+            )
+            .show(ctx, |ui| self.transport(ui, &mut action));
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -2970,11 +2985,20 @@ impl eframe::App for App {
                     }),
             )
             .show(ctx, |ui| {
-                self.preview(ui);
-                ui.add_space(12.0);
-                self.capture_panel(ui, &mut action);
-                ui.add_space(12.0);
-                self.transport(ui, &mut action);
+                // El transporte queda anclado abajo; la vista previa ocupa el
+                // resto descontando la altura real del panel de captura del
+                // fotograma anterior.
+                let reserve = self.capture_height + 24.0;
+                let max_height = (ui.available_height() - reserve).max(180.0);
+                let width = ui.available_width();
+                let preview_height = (width * 9.0 / 16.0).clamp(180.0, max_height);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.preview(ui, preview_height);
+                        ui.add_space(12.0);
+                        self.capture_height = self.capture_panel(ui, &mut action);
+                    });
             });
 
         self.apply(action);
@@ -2982,14 +3006,15 @@ impl eframe::App for App {
     }
 }
 
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none()
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let response = egui::Frame::none()
         .fill(theme::card())
         .rounding(Rounding::same(14.0))
         .stroke(Stroke::new(1.0_f32, theme::line()))
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, add);
     ui.add_space(12.0);
+    response.response.rect.height() + 12.0
 }
 
 fn overlay_chip(
