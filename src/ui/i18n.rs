@@ -153,6 +153,15 @@ fn english(text: &str) -> Option<&'static str> {
             "Drag on the timeline to mark the segment to remove."
         }
         "Se eliminan {} s" => "Removed: {} s",
+        "Trazo" => "Stroke",
+        "Corte" => "Cut",
+        "Selección" => "Selection",
+        "Eliminar trazo" => "Delete stroke",
+        "Eliminar corte" => "Delete cut",
+        "Selecciona un trazo o un corte en la línea de tiempo." => {
+            "Select a stroke or a cut on the timeline."
+        }
+        "Exportar" => "Export",
         "Resaltar clics" => "Highlight clicks",
         "Dibuja un anillo al hacer clic durante la grabación." => {
             "Draws a ring on each click while recording."
