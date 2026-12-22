@@ -683,7 +683,7 @@ impl App {
                                 ui.add_space(3.0);
                                 ui.label(
                                     i18n::rich_text(
-                                        "Se instalará al cerrar la app y se abrirá sola.",
+                                        "Se instalará al cerrar la app (con permiso si hace falta) y se abrirá sola.",
                                     )
                                     .size(10.5)
                                     .color(theme::dim()),

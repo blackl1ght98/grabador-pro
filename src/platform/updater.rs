@@ -7,6 +7,7 @@ use std::{
 };
 
 use serde_json::Value;
+use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
 const LATEST_URL: &str = "https://api.github.com/repos/blackl1ght98/grabador-pro/releases/latest";
 const USER_AGENT: &str = "Grabador-Pro-Updater";
@@ -90,7 +91,10 @@ pub fn check_latest() -> Result<Option<Release>, String> {
 
 /// Descarga el ejecutable nuevo y deja un script que reemplaza el actual
 /// cuando la aplicación termine (Windows impide sobrescribir un exe en uso).
-/// Devuelve la ruta del script para poder cerrar la app justo después.
+///
+/// Todo se prepara en la carpeta temporal, que siempre es escribible. Si la
+/// carpeta del ejecutable necesita permisos (Archivos de programa), el script
+/// se lanza con UAC para poder reemplazarlo. Devuelve la ruta del script.
 pub fn download_and_schedule(release: &Release) -> Result<PathBuf, String> {
     let client = client()?;
     let bytes = client
@@ -105,12 +109,26 @@ pub fn download_and_schedule(release: &Release) -> Result<PathBuf, String> {
         .parent()
         .ok_or_else(|| "No se encontró la carpeta del ejecutable".to_owned())?;
 
-    let pending = directory.join("grabador-pro-nuevo.exe");
+    // Zona de preparación escribible: el único paso que toca la carpeta de
+    // instalación es el reemplazo final, y ese se hace con permiso.
+    let staging = std::env::temp_dir().join("GrabadorPro-actualizacion");
+    fs::create_dir_all(&staging)
+        .map_err(|error| format!("No se pudo preparar la actualización: {error}"))?;
+    let pending = staging.join("grabador-pro-nuevo.exe");
     fs::write(&pending, bytes.as_ref())
-        .map_err(|error| format!("No se pudo escribir el archivo nuevo: {error}. Prueba a ejecutar la app como administrador."))?;
+        .map_err(|error| format!("No se pudo escribir el archivo nuevo: {error}"))?;
 
-    let script = directory.join("actualizar-grabador.bat");
+    // Si la carpeta de instalación no es escribible, hay que elevar.
+    let needs_elevation = !can_write(directory);
+    let relaunch = if needs_elevation {
+        format!("explorer.exe \"{}\"", current.display())
+    } else {
+        format!("start \"\" \"{}\"", current.display())
+    };
+
+    let script = staging.join("actualizar-grabador.bat");
     let pid = std::process::id();
+    let error_file = directory.join("error-actualizacion.txt");
     let content = format!(
         "@echo off\r\n\
          :esperar\r\n\
@@ -121,28 +139,80 @@ pub fn download_and_schedule(release: &Release) -> Result<PathBuf, String> {
          )\r\n\
          move /Y \"{nuevo}\" \"{actual}\" >nul\r\n\
          if errorlevel 1 (\r\n\
-           echo No se pudo reemplazar el ejecutable. Ejecuta la app como administrador. > \"{directorio}\\error-actualizacion.txt\"\r\n\
+           echo No se pudo reemplazar el ejecutable. > \"{error}\"\r\n\
          ) else (\r\n\
-           start \"\" \"{actual}\"\r\n\
+           {relanzar}\r\n\
          )\r\n\
          del \"%~f0\"\r\n",
         pid = pid,
         nuevo = pending.display(),
         actual = current.display(),
-        directorio = directory.display(),
+        error = error_file.display(),
+        relanzar = relaunch,
     );
     fs::write(&script, content)
         .map_err(|error| format!("No se pudo preparar la actualización: {error}"))?;
 
-    Command::new("cmd")
-        .args(["/C", "start", "", "/MIN", script.to_string_lossy().as_ref()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("No se pudo iniciar el actualizador: {error}"))?;
+    if needs_elevation {
+        run_elevated(&script)?;
+    } else {
+        Command::new("cmd")
+            .args(["/C", "start", "", "/MIN", script.to_string_lossy().as_ref()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("No se pudo iniciar el actualizador: {error}"))?;
+    }
 
     Ok(script)
+}
+
+/// Comprueba si el proceso puede escribir en una carpeta.
+fn can_write(directory: &std::path::Path) -> bool {
+    let probe = directory.join(".grabador-permiso.tmp");
+    match fs::write(&probe, b"x") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Ejecuta el script pidiendo permiso de administrador (UAC).
+fn run_elevated(script: &std::path::Path) -> Result<(), String> {
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let parent = script.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let name = script
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "actualizar-grabador.bat".to_owned());
+    let verb = wide("runas");
+    let file = wide("cmd.exe");
+    let params = wide(&format!("/C {name}"));
+    let directory = wide(&parent.display().to_string());
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            directory.as_ptr(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+
+    if result <= 32 {
+        return Err(match result {
+            5 => "Acceso denegado al pedir permiso de administrador".to_owned(),
+            1223 => "Actualización cancelada: se necesita permiso de administrador".to_owned(),
+            code => format!("No se pudo pedir permiso de administrador (código {code})"),
+        });
+    }
+    Ok(())
 }
 
 fn current_version() -> String {

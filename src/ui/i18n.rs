@@ -250,6 +250,9 @@ fn english(text: &str) -> Option<&'static str> {
         "Se instalará al cerrar la app y se abrirá sola." => {
             "It will install when the app closes and reopen itself."
         }
+        "Se instalará al cerrar la app (con permiso si hace falta) y se abrirá sola." => {
+            "It will install when the app closes (asking for permission if needed) and reopen itself."
+        }
         "Descargando actualización…" => "Downloading update…",
         "Actualización preparada. Cerrando e instalando…" => {
             "Update ready. Closing and installing…"
