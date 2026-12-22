@@ -676,19 +676,6 @@ impl App {
                                 .size(10.5)
                                 .color(theme::dim()),
                         );
-                        ui.add_space(10.0);
-                        widgets::section_title(ui, "Registro de diagnóstico");
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if widgets::ghost_button(ui, "Abrir registro", true).clicked() {
-                                self.diagnostics.open_log();
-                            }
-                            ui.label(
-                                egui::RichText::new(shorten_path(&self.diagnostics.log_path()))
-                                    .font(FontId::monospace(10.5))
-                                    .color(theme::dim()),
-                            );
-                        });
                     });
                   }
                    if self.settings_tab == SettingsTab::Actualizaciones {
@@ -805,12 +792,6 @@ impl App {
                         if widgets::ghost_button(ui, "Abrir página de descargas", true).clicked() {
                             let _ = std::process::Command::new("explorer")
                                 .arg("https://github.com/blackl1ght98/grabador-pro/releases/latest")
-                                .spawn();
-                        }
-                        if widgets::ghost_button(ui, "Abrir carpeta del proyecto", true).clicked()
-                        {
-                            let _ = std::process::Command::new("explorer")
-                                .arg(env!("CARGO_MANIFEST_DIR"))
                                 .spawn();
                         }
                     });

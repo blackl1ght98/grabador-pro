@@ -219,6 +219,14 @@ enum Action {
     StartRegionPicker,
     ClearRegion,
     OpenSettings,
+    OpenSettingsTab(SettingsTab),
+    Screenshot,
+    CheckUpdates,
+    OpenLog,
+    OpenDownloads,
+    ToggleTheme,
+    SetLanguage(i18n::Lang),
+    Quit,
 }
 
 enum UpdateState {
@@ -801,7 +809,7 @@ impl App {
         }
     }
 
-    fn apply(&mut self, action: Option<Action>) {
+    fn apply(&mut self, action: Option<Action>, ctx: &egui::Context) {
         match action {
             Some(Action::Start) => {
                 self.preview_texture = None;
@@ -831,6 +839,34 @@ impl App {
             }
             Some(Action::ClearRegion) => self.region = None,
             Some(Action::OpenSettings) => self.settings_open = true,
+            Some(Action::OpenSettingsTab(tab)) => {
+                self.settings_open = true;
+                self.settings_tab = tab;
+            }
+            Some(Action::Screenshot) => self.capture_screenshot(),
+            Some(Action::CheckUpdates) => {
+                self.settings_open = true;
+                self.settings_tab = SettingsTab::Actualizaciones;
+                self.check_updates();
+            }
+            Some(Action::OpenLog) => self.diagnostics.open_log(),
+            Some(Action::OpenDownloads) => {
+                let _ = std::process::Command::new("explorer")
+                    .arg("https://github.com/blackl1ght98/grabador-pro/releases/latest")
+                    .spawn();
+            }
+            Some(Action::ToggleTheme) => {
+                self.light_theme = !self.light_theme;
+                theme::set_light(self.light_theme);
+                theme::apply(ctx);
+                self.save_config();
+            }
+            Some(Action::SetLanguage(language)) => {
+                self.language = language;
+                i18n::set(language);
+                self.save_config();
+            }
+            Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             None => {}
         }
     }
@@ -1313,7 +1349,7 @@ impl eframe::App for App {
                     });
             });
 
-        self.apply(action);
+        self.apply(action, ctx);
         self.show_recording_hud(ctx);
     }
 }

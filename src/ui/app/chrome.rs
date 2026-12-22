@@ -19,7 +19,7 @@ impl App {
             );
         });
     }
-    pub(super) fn header(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    pub(super) fn header(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
             let center = rect.center();
@@ -28,6 +28,135 @@ impl App {
             ui.add_space(4.0);
             ui.label(i18n::rich_text("Grabador").size(20.0).color(theme::text()));
             ui.label(i18n::rich_text("Pro").size(20.0).color(theme::muted()));
+            ui.add_space(14.0);
+
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button(i18n::t("Archivo"), |ui| {
+                    if ui.button(i18n::t("Nueva grabación")).clicked() {
+                        *action = Some(Action::NewRecording);
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Abrir carpeta de grabaciones")).clicked() {
+                        *action = Some(Action::OpenFolder(self.output_dir.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Elegir carpeta…")).clicked() {
+                        if let Some(folder) = rfd::FileDialog::new()
+                            .set_directory(&self.output_dir)
+                            .pick_folder()
+                        {
+                            self.output_dir = folder;
+                            self.save_config();
+                        }
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button(i18n::t("Salir")).clicked() {
+                        *action = Some(Action::Quit);
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button(i18n::t("Captura"), |ui| {
+                    let recording = matches!(self.phase, Phase::Recording { .. });
+                    let (label, capture_action) = match &self.phase {
+                        Phase::Recording { .. } => (i18n::t("Detener grabación"), Action::Stop),
+                        Phase::Countdown { .. } => {
+                            (i18n::t("Cancelar cuenta atrás"), Action::CancelCountdown)
+                        }
+                        _ => (i18n::t("Grabar pantalla"), Action::Start),
+                    };
+                    if ui.button(label).clicked() {
+                        *action = Some(capture_action);
+                        ui.close_menu();
+                    }
+                    if recording && ui.button(i18n::t("Pausar / reanudar")).clicked() {
+                        *action = Some(Action::TogglePause);
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Captura instantánea")).clicked() {
+                        *action = Some(Action::Screenshot);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button(i18n::t("Elegir zona…")).clicked() {
+                        *action = Some(Action::StartRegionPicker);
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button(i18n::t("Herramientas"), |ui| {
+                    if ui.button(i18n::t("Ajustes")).clicked() {
+                        *action = Some(Action::OpenSettings);
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Buscar actualizaciones")).clicked() {
+                        *action = Some(Action::CheckUpdates);
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Abrir registro")).clicked() {
+                        *action = Some(Action::OpenLog);
+                        ui.close_menu();
+                    }
+                    ui.label(
+                        egui::RichText::new(shorten_path(&self.diagnostics.log_path()))
+                            .size(10.0)
+                            .color(theme::dim()),
+                    );
+                    if !self.recoverable.is_empty()
+                        && ui.button(i18n::t("Grabaciones interrumpidas")).clicked()
+                    {
+                        *action = Some(Action::OpenSettingsTab(SettingsTab::Historial));
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button(i18n::t("Ver"), |ui| {
+                    if ui
+                        .radio(!self.light_theme, i18n::t("Tema oscuro"))
+                        .clicked()
+                        && self.light_theme
+                    {
+                        *action = Some(Action::ToggleTheme);
+                        ui.close_menu();
+                    }
+                    if ui.radio(self.light_theme, i18n::t("Tema claro")).clicked()
+                        && !self.light_theme
+                    {
+                        *action = Some(Action::ToggleTheme);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.menu_button(i18n::t("Idioma"), |ui| {
+                        if ui
+                            .radio(self.language == i18n::Lang::Es, "Español")
+                            .clicked()
+                        {
+                            *action = Some(Action::SetLanguage(i18n::Lang::Es));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .radio(self.language == i18n::Lang::En, "English")
+                            .clicked()
+                        {
+                            *action = Some(Action::SetLanguage(i18n::Lang::En));
+                            ui.close_menu();
+                        }
+                    });
+                });
+
+                ui.menu_button(i18n::t("Ayuda"), |ui| {
+                    if ui.button(i18n::t("Acerca de")).clicked() {
+                        *action = Some(Action::OpenSettingsTab(SettingsTab::AcercaDe));
+                        ui.close_menu();
+                    }
+                    if ui.button(i18n::t("Página de descargas")).clicked() {
+                        *action = Some(Action::OpenDownloads);
+                        ui.close_menu();
+                    }
+                });
+            });
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::gear_button(ui, self.settings_open).clicked() {
                     *action = Some(Action::OpenSettings);
