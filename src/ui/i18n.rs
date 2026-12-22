@@ -128,6 +128,11 @@ fn english(text: &str) -> Option<&'static str> {
         "Dibuja un anillo al hacer clic durante la grabación." => {
             "Draws a ring on each click while recording."
         }
+        "Marcador" => "Marker",
+        "{} marcadores" => "{} markers",
+        "Marcador en {}" => "Marker at {}",
+        "Marcadores: {}" => "Markers: {}",
+        "Marca un momento para encontrarlo luego." => "Marks a moment so you can find it later.",
         "Cerrar" => "Close",
         "Procesando" => "Processing",
         "Guardado" => "Saved",

@@ -5,10 +5,15 @@ use super::*;
 
 impl App {
     pub(super) fn notice(&self, ui: &mut egui::Ui) {
+        let row = egui::vec2(ui.available_width(), 16.0);
         let Some((message, time)) = &self.notice else {
+            // Se reserva la fila para que el transporte no salte al aparecer
+            // o desaparecer un aviso.
+            ui.allocate_space(row);
             return;
         };
         if time.elapsed() > Duration::from_secs(5) {
+            ui.allocate_space(row);
             return;
         }
         ui.horizontal(|ui| {

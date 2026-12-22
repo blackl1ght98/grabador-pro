@@ -37,6 +37,10 @@ impl App {
                     {
                         *action = Some(Action::TogglePause);
                     }
+                    ui.add_space(6.0);
+                    if widgets::ghost_button(ui, "Marcador", true).clicked() {
+                        *action = Some(Action::Marker);
+                    }
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.add_space(12.0);
@@ -76,6 +80,15 @@ impl App {
                                     Some(theme::teal()),
                                 );
                                 widgets::pill(ui, &fmt_bytes(self.file_size), theme::muted(), None);
+                                if !self.markers.is_empty() {
+                                    let count = self.markers.len().to_string();
+                                    widgets::pill(
+                                        ui,
+                                        &i18n::tr_args("{} marcadores", &[&count]),
+                                        theme::muted(),
+                                        Some(theme::amber()),
+                                    );
+                                }
                                 if paused {
                                     widgets::pill(
                                         ui,

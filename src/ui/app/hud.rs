@@ -9,6 +9,7 @@ pub(super) struct HudShared {
     pub(super) finishing: AtomicBool,
     pub(super) stop_requested: AtomicBool,
     pub(super) pause_requested: AtomicBool,
+    pub(super) marker_requested: AtomicBool,
     pub(super) excluded: AtomicBool,
     pub(super) stop_label: String,
 }
@@ -27,7 +28,7 @@ impl App {
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
-        let size = egui::vec2(360.0, 58.0);
+        let size = egui::vec2(400.0, 58.0);
         let builder = egui::ViewportBuilder::default()
             .with_title(HUD_TITLE)
             .with_decorations(false)
@@ -48,6 +49,9 @@ impl App {
         );
         if hud.pause_requested.swap(false, Ordering::Relaxed) {
             self.toggle_pause();
+        }
+        if hud.marker_requested.swap(false, Ordering::Relaxed) {
+            self.add_marker();
         }
         if hud.stop_requested.swap(false, Ordering::Relaxed) {
             self.stop_recording();
@@ -120,6 +124,10 @@ impl App {
                                 hud.pause_requested.store(true, Ordering::Relaxed);
                             }
                             ui.add_space(2.0);
+                            if hud_marker_button(ui).clicked() {
+                                hud.marker_requested.store(true, Ordering::Relaxed);
+                            }
+                            ui.add_space(2.0);
                         }
                         hud_keycap(ui, &hud.stop_label);
                     });
@@ -188,6 +196,38 @@ fn hud_pause_button(ui: &mut egui::Ui, paused: bool) -> egui::Response {
             color,
         );
     }
+    resp
+}
+
+fn hud_marker_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        Rounding::same(8.0),
+        theme::card_hover().gamma_multiply(0.55 + 0.45 * hover),
+    );
+    let center = rect.center();
+    let color = theme::teal();
+    painter.line_segment(
+        [
+            center + egui::vec2(-4.0, -7.0),
+            center + egui::vec2(-4.0, 8.0),
+        ],
+        Stroke::new(1.8_f32, color),
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            center + egui::vec2(-3.0, -7.0),
+            center + egui::vec2(7.0, -4.0),
+            center + egui::vec2(-3.0, -1.0),
+        ],
+        color,
+        Stroke::NONE,
+    ));
     resp
 }
 

@@ -20,6 +20,11 @@ pub const DEFAULT_PAUSE_SHORTCUT: Shortcut = Shortcut {
     code: Code::Digit5,
 };
 
+pub const DEFAULT_MARKER_SHORTCUT: Shortcut = Shortcut {
+    modifiers: Modifiers::ALT,
+    code: Code::Digit6,
+};
+
 /// Combinación de teclas del atajo global.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shortcut {
@@ -303,6 +308,8 @@ pub struct Config {
     pub window_size: Option<[f32; 2]>,
     /// Atajo para pausar o reanudar la grabación.
     pub pause_shortcut: Shortcut,
+    /// Atajo para añadir un marcador durante la grabación.
+    pub marker_shortcut: Shortcut,
     /// Mezcla el micrófono predeterminado con el audio del sistema.
     pub capture_microphone: bool,
     /// Título de la ventana que se quiere capturar; se intenta recuperar al abrir.
@@ -343,6 +350,7 @@ impl Default for Config {
             window_pos: None,
             window_size: None,
             pause_shortcut: DEFAULT_PAUSE_SHORTCUT,
+            marker_shortcut: DEFAULT_MARKER_SHORTCUT,
             capture_microphone: false,
             window_title: None,
             language: "es".to_owned(),
@@ -418,6 +426,11 @@ impl Config {
                         config.pause_shortcut = shortcut;
                     }
                 }
+                "atajo_marcador" => {
+                    if let Some(shortcut) = Shortcut::parse(value) {
+                        config.marker_shortcut = shortcut;
+                    }
+                }
                 "microfono" => config.capture_microphone = value == "1",
                 "ventana" => config.window_title = Some(value.to_owned()),
                 "idioma" => config.language = value.to_owned(),
@@ -476,6 +489,10 @@ impl Config {
         }
         text.push_str(&format!("atajo_pausa={}\n", self.pause_shortcut.label()));
         text.push_str(&format!(
+            "atajo_marcador={}\n",
+            self.marker_shortcut.label()
+        ));
+        text.push_str(&format!(
             "microfono={}\n",
             u8::from(self.capture_microphone)
         ));
@@ -531,6 +548,7 @@ mod tests {
             window_pos: Some([100.0, 200.0]),
             window_size: Some([1180.0, 780.0]),
             pause_shortcut: Shortcut::parse("Alt+5").unwrap(),
+            marker_shortcut: Shortcut::parse("Alt+6").unwrap(),
             capture_microphone: true,
             window_title: Some("Bloc de notas".to_owned()),
             language: "en".to_owned(),
@@ -558,6 +576,7 @@ mod tests {
         assert_eq!(loaded.window_pos, config.window_pos);
         assert_eq!(loaded.window_size, config.window_size);
         assert_eq!(loaded.pause_shortcut, config.pause_shortcut);
+        assert_eq!(loaded.marker_shortcut, config.marker_shortcut);
         assert!(loaded.capture_microphone);
         assert_eq!(loaded.window_title, config.window_title);
         assert_eq!(loaded.language, "en");

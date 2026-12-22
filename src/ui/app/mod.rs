@@ -116,6 +116,11 @@ pub struct App {
     pause_shortcut: Shortcut,
     capturing_pause_shortcut: bool,
     pause_hotkey: Option<HotKey>,
+    marker_shortcut: Shortcut,
+    capturing_marker_shortcut: bool,
+    marker_hotkey: Option<HotKey>,
+    /// Marcadores de la grabación en curso (segundos desde el inicio).
+    markers: Vec<f64>,
     screenshot_job: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_current: Option<HotKey>,
@@ -180,6 +185,7 @@ enum ShortcutTarget {
     Main,
     Screenshot,
     Pause,
+    Marker,
 }
 
 struct RecordingInfo {
@@ -189,6 +195,7 @@ struct RecordingInfo {
     duration: Option<f64>,
     resolution: Option<String>,
     thumbnail: Option<PathBuf>,
+    markers: Vec<f64>,
 }
 
 enum Phase {
@@ -218,6 +225,7 @@ enum Action {
     CancelCountdown,
     Stop,
     TogglePause,
+    Marker,
     NewRecording,
     OpenFolder(PathBuf),
     StartRegionPicker,
@@ -319,6 +327,10 @@ impl App {
             pause_shortcut: config.pause_shortcut,
             capturing_pause_shortcut: false,
             pause_hotkey: None,
+            marker_shortcut: config.marker_shortcut,
+            capturing_marker_shortcut: false,
+            marker_hotkey: None,
+            markers: Vec::new(),
             screenshot_job: None,
             hotkey_manager,
             hotkey_current: None,
@@ -415,6 +427,7 @@ impl App {
             window_pos: self.window_pos,
             window_size: self.window_size,
             pause_shortcut: self.pause_shortcut,
+            marker_shortcut: self.marker_shortcut,
             capture_microphone: self.capture_microphone,
             window_title: self
                 .window_target
@@ -444,10 +457,14 @@ impl App {
             if let Some(current) = &self.pause_hotkey {
                 let _ = manager.unregister(*current);
             }
+            if let Some(current) = &self.marker_hotkey {
+                let _ = manager.unregister(*current);
+            }
         }
         self.hotkey_current = None;
         self.screenshot_hotkey = None;
         self.pause_hotkey = None;
+        self.marker_hotkey = None;
 
         let Some(manager) = &self.hotkey_manager else {
             self.hotkey_status = "Atajos globales no disponibles en este sistema".to_owned();
@@ -478,6 +495,17 @@ impl App {
         match manager.register(pause) {
             Ok(()) => self.pause_hotkey = Some(pause),
             Err(_) => problems.push(i18n::tr_args("{} ocupado", &[&self.pause_shortcut.label()])),
+        }
+        let marker = HotKey::new(
+            Some(self.marker_shortcut.modifiers),
+            self.marker_shortcut.code,
+        );
+        match manager.register(marker) {
+            Ok(()) => self.marker_hotkey = Some(marker),
+            Err(_) => problems.push(i18n::tr_args(
+                "{} ocupado",
+                &[&self.marker_shortcut.label()],
+            )),
         }
         self.hotkey_status = if problems.is_empty() {
             String::new()
@@ -605,6 +633,7 @@ impl App {
         // El monitor de la interfaz suelta el micrófono antes de que lo abra
         // el hilo de audio de la grabación.
         self.mic_monitor = None;
+        self.markers.clear();
         if self.capture_mode == AreaMode::Window && self.window_target.is_none() {
             self.notice = Some((
                 i18n::t("Elige una ventana para grabar").to_owned(),
@@ -653,6 +682,7 @@ impl App {
                     finishing: AtomicBool::new(false),
                     stop_requested: AtomicBool::new(false),
                     pause_requested: AtomicBool::new(false),
+                    marker_requested: AtomicBool::new(false),
                     excluded: AtomicBool::new(false),
                     stop_label: self.shortcut.label(),
                 }));
@@ -673,6 +703,16 @@ impl App {
     fn toggle_pause(&mut self) {
         if let Phase::Recording { session, .. } = &self.phase {
             session.toggle_pause();
+        }
+    }
+
+    /// Añade un marcador en el instante actual de la grabación.
+    fn add_marker(&mut self) {
+        if let Phase::Recording { session, .. } = &self.phase {
+            let at = session.backend().active_elapsed().as_secs_f64();
+            self.markers.push(at);
+            let label = fmt_time(Duration::from_secs_f64(at));
+            self.notice = Some((i18n::tr_args("Marcador en {}", &[&label]), Instant::now()));
         }
     }
 
@@ -773,6 +813,7 @@ impl App {
                 || self.capturing_shortcut
                 || self.capturing_screenshot_shortcut
                 || self.capturing_pause_shortcut
+                || self.capturing_marker_shortcut
             {
                 continue;
             }
@@ -790,6 +831,14 @@ impl App {
                 .is_some_and(|hotkey| hotkey.id() == event.id)
             {
                 self.toggle_pause();
+                continue;
+            }
+            if self
+                .marker_hotkey
+                .as_ref()
+                .is_some_and(|hotkey| hotkey.id() == event.id)
+            {
+                self.add_marker();
                 continue;
             }
             // Alt+3 (o el atajo configurado): graba si está libre, detiene si graba.
@@ -829,6 +878,7 @@ impl App {
             Some(Action::CancelCountdown) => self.phase = Phase::Idle,
             Some(Action::Stop) => self.stop_recording(),
             Some(Action::TogglePause) => self.toggle_pause(),
+            Some(Action::Marker) => self.add_marker(),
             Some(Action::NewRecording) => {
                 self.preview_texture = None;
                 self.level_smooth = 0.0;
@@ -932,6 +982,12 @@ impl App {
                         .and_then(|value| value.as_str())
                         .map(str::to_owned),
                     thumbnail: thumbnail.exists().then_some(thumbnail),
+                    markers: info
+                        .as_ref()
+                        .and_then(|value| value.get("marcadores"))
+                        .and_then(|value| value.as_array())
+                        .map(|list| list.iter().filter_map(|value| value.as_f64()).collect())
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -1162,6 +1218,7 @@ impl App {
             "resolucion": self.last_resolution,
             "microfono": self.capture_microphone,
             "audio": self.capture_audio,
+            "marcadores": self.markers,
         });
         if let Ok(text) = serde_json::to_string_pretty(&metadata) {
             let _ = std::fs::write(directory.join(format!("{stem}.grabador.json")), text);
@@ -1216,11 +1273,13 @@ impl eframe::App for App {
             ShortcutTarget::Main,
             ShortcutTarget::Screenshot,
             ShortcutTarget::Pause,
+            ShortcutTarget::Marker,
         ] {
             let active = match target {
                 ShortcutTarget::Main => self.capturing_shortcut,
                 ShortcutTarget::Screenshot => self.capturing_screenshot_shortcut,
                 ShortcutTarget::Pause => self.capturing_pause_shortcut,
+                ShortcutTarget::Marker => self.capturing_marker_shortcut,
             };
             if !active {
                 continue;
@@ -1242,6 +1301,7 @@ impl eframe::App for App {
                         ShortcutTarget::Main => self.capturing_shortcut = false,
                         ShortcutTarget::Screenshot => self.capturing_screenshot_shortcut = false,
                         ShortcutTarget::Pause => self.capturing_pause_shortcut = false,
+                        ShortcutTarget::Marker => self.capturing_marker_shortcut = false,
                     }
                     self.register_shortcut();
                 } else if let Some(shortcut) = Shortcut::from_egui(key, modifiers) {
@@ -1257,6 +1317,10 @@ impl eframe::App for App {
                         ShortcutTarget::Pause => {
                             self.pause_shortcut = shortcut;
                             self.capturing_pause_shortcut = false;
+                        }
+                        ShortcutTarget::Marker => {
+                            self.marker_shortcut = shortcut;
+                            self.capturing_marker_shortcut = false;
                         }
                     }
                     self.register_shortcut();

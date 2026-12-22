@@ -532,12 +532,51 @@ impl App {
                                 .size(11.0)
                                 .color(theme::dim()),
                         );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                i18n::rich_text("Marcador").size(13.0).color(theme::text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.capturing_marker_shortcut {
+                                    ui.label(
+                                        i18n::rich_text("Pulsa la combinación…")
+                                            .size(11.5)
+                                            .color(theme::amber()),
+                                    );
+                                } else {
+                                    if widgets::ghost_button(ui, "Cambiar", true).clicked() {
+                                        if let (Some(manager), Some(current)) =
+                                            (&self.hotkey_manager, &self.marker_hotkey)
+                                        {
+                                            let _ = manager.unregister(*current);
+                                        }
+                                        self.marker_hotkey = None;
+                                        self.capturing_marker_shortcut = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        i18n::rich_text(self.marker_shortcut.label())
+                                            .font(FontId::monospace(12.0))
+                                            .color(theme::muted()),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            i18n::rich_text("Marca un momento para encontrarlo luego.")
+                                .size(11.0)
+                                .color(theme::dim()),
+                        );
                         if self.hotkey_current.is_none()
                             && self.screenshot_hotkey.is_none()
                             && self.pause_hotkey.is_none()
+                            && self.marker_hotkey.is_none()
                             && !self.capturing_shortcut
                             && !self.capturing_screenshot_shortcut
                             && !self.capturing_pause_shortcut
+                            && !self.capturing_marker_shortcut
                         {
                             ui.label(
                                 i18n::rich_text(self.hotkey_status.as_str())
@@ -595,6 +634,24 @@ impl App {
                                             .size(10.5)
                                             .color(theme::dim()),
                                     );
+                                    if !item.markers.is_empty() {
+                                        let times: Vec<String> = item
+                                            .markers
+                                            .iter()
+                                            .take(8)
+                                            .map(|seconds| {
+                                                fmt_time(Duration::from_secs_f64(*seconds))
+                                            })
+                                            .collect();
+                                        ui.label(
+                                            i18n::rich_text(i18n::tr_args(
+                                                "Marcadores: {}",
+                                                &[&times.join(" · ")],
+                                            ))
+                                            .size(10.0)
+                                            .color(theme::amber()),
+                                        );
+                                    }
                                     ui.horizontal(|ui| {
                                         if widgets::ghost_button(ui, "Abrir", true).clicked() {
                                             let _ = std::process::Command::new("explorer")
