@@ -1298,7 +1298,7 @@ impl eframe::App for App {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .fixed_size(egui::vec2(480.0, 560.0))
+                .fixed_size(egui::vec2(760.0, 520.0))
                 .frame(
                     egui::Frame::none()
                         .fill(theme::panel())

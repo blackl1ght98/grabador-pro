@@ -19,54 +19,84 @@ impl App {
             self.phase,
             Phase::Countdown { .. } | Phase::Recording { .. } | Phase::Finalizing { .. }
         ) || selecting;
-        // Barra de pestañas, como en otros programas.
-        ui.horizontal(|ui| {
-            let tabs = [
-                (SettingsTab::General, "General"),
-                (SettingsTab::Audio, "Audio"),
-                (SettingsTab::Atajo, "Atajo"),
-                (SettingsTab::Historial, "Historial"),
-                (SettingsTab::Actualizaciones, "Actualizaciones"),
-            ];
-            for (tab, label) in tabs {
-                let selected = self.settings_tab == tab;
-                let text = i18n::rich_text(label).size(12.5).color(if selected {
-                    theme::text()
-                } else {
-                    theme::muted()
-                });
-                let response = ui.button(text);
-                if response.clicked() {
-                    self.settings_tab = tab;
-                }
-                if selected {
-                    let rect = response.rect;
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(rect.left() + 6.0, rect.bottom() + 2.0),
-                            egui::pos2(rect.right() - 6.0, rect.bottom() + 2.0),
-                        ],
-                        Stroke::new(2.0_f32, theme::teal()),
-                    );
-                }
-            }
-        });
-        ui.add_space(4.0);
-        widgets::hairline(ui);
-        ui.add_space(8.0);
-        self.notice(ui);
-        if locked {
-            ui.label(
-                i18n::rich_text("Los ajustes están bloqueados mientras se graba.")
-                    .size(11.0)
-                    .color(theme::amber()),
+        let height = ui.available_height();
+        ui.horizontal_top(|ui| {
+            // Navegación lateral
+            ui.allocate_ui_with_layout(
+                egui::vec2(168.0, height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.add_space(6.0);
+                    let tabs = [
+                        (SettingsTab::General, "General"),
+                        (SettingsTab::Audio, "Audio"),
+                        (SettingsTab::Atajo, "Atajos"),
+                        (SettingsTab::Historial, "Historial"),
+                        (SettingsTab::Actualizaciones, "Actualizaciones"),
+                    ];
+                    for (tab, label) in tabs {
+                        if nav_item(ui, self.settings_tab == tab, label).clicked() {
+                            self.settings_tab = tab;
+                        }
+                    }
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        ui.add_space(6.0);
+                        ui.label(
+                            i18n::rich_text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .size(10.0)
+                                .color(theme::dim()),
+                        );
+                    });
+                },
             );
-            ui.add_space(6.0);
-        }
-        ui.add_enabled_ui(!locked, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+            // Separador vertical de altura completa
+            let (line_rect, _) = ui.allocate_exact_size(egui::vec2(9.0, height), Sense::hover());
+            ui.painter().vline(
+                line_rect.center().x,
+                line_rect.y_range(),
+                Stroke::new(1.0_f32, theme::line()),
+            );
+            // Panel de contenido
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    let (title, subtitle) = match self.settings_tab {
+                        SettingsTab::General => ("General", "Sistema, grabación y destino"),
+                        SettingsTab::Audio => ("Audio", "Sonido del sistema y micrófono"),
+                        SettingsTab::Atajo => ("Atajos", "Combinaciones globales"),
+                        SettingsTab::Historial => ("Historial", "Grabaciones recientes"),
+                        SettingsTab::Actualizaciones => {
+                            ("Actualizaciones", "Versión instalada y novedades")
+                        }
+                    };
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(i18n::rich_text(title).size(18.0).color(theme::text()));
+                            ui.label(i18n::rich_text(subtitle).size(11.0).color(theme::muted()));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::accent_button(ui, "Cerrar", true).clicked() {
+                                self.settings_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    widgets::hairline(ui);
+                    ui.add_space(6.0);
+                    self.notice(ui);
+                    if locked {
+                        ui.label(
+                            i18n::rich_text("Los ajustes están bloqueados mientras se graba.")
+                                .size(11.0)
+                                .color(theme::amber()),
+                        );
+                        ui.add_space(6.0);
+                    }
+                    ui.add_enabled_ui(!locked, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                    if self.settings_tab == SettingsTab::General {
                     card(ui, |ui| {
                         widgets::section_title(ui, "Sistema");
@@ -708,7 +738,10 @@ impl App {
                         }
                     });
                   }
-                });
+                        });
+                    });
+                },
+            );
         });
     }
 }
@@ -753,4 +786,45 @@ fn history_thumbnail(
                 .rect_filled(rect, Rounding::same(8.0), theme::card_hover());
         }
     }
+}
+
+/// Elemento de navegación lateral con estado seleccionado y acento.
+fn nav_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
+    let height = 32.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, Rounding::same(8.0), theme::card_hover());
+        painter.rect_filled(
+            Rect::from_min_size(
+                rect.left_top() + egui::vec2(0.0, 7.0),
+                egui::vec2(3.0, height - 14.0),
+            ),
+            Rounding::same(2.0),
+            theme::teal(),
+        );
+    } else if hover > 0.01 {
+        painter.rect_filled(
+            rect,
+            Rounding::same(8.0),
+            widgets::lerp_color(theme::card(), theme::card_hover(), hover),
+        );
+    }
+    let color = if selected {
+        theme::text()
+    } else {
+        theme::muted()
+    };
+    painter.text(
+        rect.left_center() + egui::vec2(14.0, 0.0),
+        Align2::LEFT_CENTER,
+        i18n::tr(label),
+        FontId::proportional(13.0),
+        color,
+    );
+    response
 }
