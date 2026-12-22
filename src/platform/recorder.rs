@@ -1029,30 +1029,6 @@ impl RecordingBackend for Shared {
     fn take_screenshot(&self) -> Option<PreviewFrame> {
         self.screenshot.lock().unwrap().take()
     }
-
-    fn annotation_enabled(&self) -> bool {
-        self.annotations.lock().unwrap().enabled
-    }
-
-    fn set_annotation_enabled(&self, enabled: bool) {
-        self.annotations.lock().unwrap().enabled = enabled;
-    }
-
-    fn annotations(&self) -> Vec<Stroke> {
-        self.annotations.lock().unwrap().strokes.clone()
-    }
-
-    fn add_stroke(&self, stroke: Stroke) {
-        self.annotations.lock().unwrap().strokes.push(stroke);
-    }
-
-    fn undo_stroke(&self) {
-        self.annotations.lock().unwrap().strokes.pop();
-    }
-
-    fn clear_strokes(&self) {
-        self.annotations.lock().unwrap().strokes.clear();
-    }
 }
 
 /// Motor de captura real de Windows.

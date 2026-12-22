@@ -124,6 +124,22 @@ fn english(text: &str) -> Option<&'static str> {
             "Supports {fecha} and {hora} (or {date} and {time})."
         }
         "Carpeta" => "Folder",
+        "Editor" => "Editor",
+        "Cargando vista previa…" => "Loading preview…",
+        "Reproducir" => "Play",
+        "Recorte" => "Trim",
+        "Inicio" => "Start",
+        "Fin" => "End",
+        "Exportar vídeo editado" => "Export edited video",
+        "Exportando…" => "Exporting…",
+        "Exportado: {}" => "Exported: {}",
+        "Editar" => "Edit",
+        "Se dibuja al reproducir: el trazo dura 3 s desde el cabezal." => {
+            "Drawn during playback: each stroke lasts 3 s from the playhead."
+        }
+        "Atajos: Espacio reproducir/pausar · F8 deshacer · F9 exportar." => {
+            "Shortcuts: Space play/pause · F8 undo · F9 export."
+        }
         "Resaltar clics" => "Highlight clicks",
         "Dibuja un anillo al hacer clic durante la grabación." => {
             "Draws a ring on each click while recording."

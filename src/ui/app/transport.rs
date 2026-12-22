@@ -5,14 +5,6 @@ use super::*;
 
 impl App {
     pub(super) fn transport(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        if matches!(self.phase, Phase::Recording { .. })
-            && self
-                .recording_backend()
-                .is_some_and(|backend| backend.annotation_enabled())
-        {
-            self.annotation_toolbar(ui);
-            ui.add_space(6.0);
-        }
         ui.horizontal(|ui| {
             if self.screenshot_session.is_some() {
                 ui.add_space(24.0);
@@ -36,7 +28,6 @@ impl App {
             match &self.phase {
                 Phase::Recording { session, .. } => {
                     let paused = session.backend().is_paused();
-                    let annotating = session.backend().annotation_enabled();
                     if widgets::record_button(ui, true, true).clicked() {
                         *action = Some(Action::Stop);
                     }
@@ -49,16 +40,6 @@ impl App {
                     ui.add_space(6.0);
                     if widgets::ghost_button(ui, "Marcador", true).clicked() {
                         *action = Some(Action::Marker);
-                    }
-                    ui.add_space(6.0);
-                    if widgets::ghost_button(
-                        ui,
-                        if annotating { "Anotando" } else { "Anotar" },
-                        true,
-                    )
-                    .clicked()
-                    {
-                        *action = Some(Action::ToggleAnnotation);
                     }
                     ui.add_space(8.0);
                     ui.vertical(|ui| {

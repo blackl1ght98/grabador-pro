@@ -1,0 +1,664 @@
+//! Editor de grabaciones: vista previa, anotaciones con tiempo, recorte y
+//! exportación a un MP4 nuevo.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc::Receiver,
+    },
+    time::Instant,
+};
+
+use crate::{
+    domain::annotation::{AnnotationTool, Stroke},
+    platform::media::{self, ExportOptions, Sample, TimedStroke, VideoDecoder, VideoInfo},
+};
+use eframe::egui::Stroke as PaintStroke;
+
+#[allow(unused_imports)]
+use super::*;
+
+/// Trazo colocado en la línea de tiempo.
+pub(super) struct EditorStroke {
+    stroke: Stroke,
+    start: f64,
+    end: f64,
+}
+
+struct ExportJob {
+    progress: Arc<AtomicU32>,
+    receiver: Receiver<Result<PathBuf, String>>,
+}
+
+/// Estado de la ventana del editor.
+pub(super) struct EditorState {
+    path: PathBuf,
+    decoder: Option<VideoDecoder>,
+    info: Option<VideoInfo>,
+    texture: Option<egui::TextureHandle>,
+    frame_time: f64,
+    playhead: f64,
+    playing: bool,
+    last_tick: Instant,
+    strokes: Vec<EditorStroke>,
+    tool: AnnotationTool,
+    color: [u8; 3],
+    current: Option<Stroke>,
+    trim_start: f64,
+    trim_end: f64,
+    export: Option<ExportJob>,
+    exported: Option<PathBuf>,
+    error: Option<String>,
+}
+
+impl EditorState {
+    pub(super) fn open(path: PathBuf) -> Self {
+        let mut state = Self {
+            path,
+            decoder: None,
+            info: None,
+            texture: None,
+            frame_time: -1.0,
+            playhead: 0.0,
+            playing: false,
+            last_tick: Instant::now(),
+            strokes: Vec::new(),
+            tool: AnnotationTool::Pen,
+            color: [255, 70, 84],
+            current: None,
+            trim_start: 0.0,
+            trim_end: 0.0,
+            export: None,
+            exported: None,
+            error: None,
+        };
+        match VideoDecoder::open(&state.path) {
+            Ok(decoder) => {
+                let info = decoder.info;
+                state.trim_end = info.duration.as_secs_f64();
+                state.info = Some(info);
+                state.decoder = Some(decoder);
+            }
+            Err(error) => state.error = Some(format!("{error:#}")),
+        }
+        state
+    }
+
+    fn duration(&self) -> f64 {
+        self.info
+            .map(|info| info.duration.as_secs_f64())
+            .unwrap_or(0.0)
+    }
+}
+
+impl App {
+    /// Abre el editor para una grabación del historial.
+    pub(super) fn open_editor(&mut self, path: &Path) {
+        self.editor = Some(EditorState::open(path.to_path_buf()));
+    }
+
+    pub(super) fn editor_window(&mut self, ctx: &egui::Context) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(i18n::t("Editor"))
+            .id(egui::Id::new("ventana-editor"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(980.0, 660.0))
+            .min_size(egui::vec2(820.0, 540.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::panel())
+                    .rounding(Rounding::same(16.0))
+                    .stroke(PaintStroke::new(1.0_f32, theme::line()))
+                    .inner_margin(egui::Margin::same(20.0)),
+            )
+            .show(ctx, |ui| {
+                close = editor_ui(editor, ui);
+            });
+        if !open || close {
+            self.editor = None;
+        }
+    }
+}
+
+/// Dibuja el editor completo; devuelve `true` si se pide cerrar.
+fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
+    let mut close = false;
+    // Atajos del editor: espacio reproducir/pausar, F8 deshacer, F9 exportar.
+    let (space, undo_key, export_key) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Space),
+            input.key_pressed(egui::Key::F8),
+            input.key_pressed(egui::Key::F9),
+        )
+    });
+    if space {
+        editor.playing = !editor.playing;
+        editor.last_tick = Instant::now();
+    }
+    if undo_key {
+        editor.strokes.pop();
+    }
+    if export_key && editor.export.is_none() {
+        start_export(editor);
+    }
+    // Reproducción: avanza el cabezal y decodifica lo necesario.
+    if editor.playing {
+        let delta = editor.last_tick.elapsed().as_secs_f64();
+        let target = (editor.playhead + delta).min(editor.trim_end);
+        editor.playhead = target;
+        advance_to(editor, ui.ctx(), target);
+        if editor.playhead >= editor.trim_end {
+            editor.playing = false;
+        }
+    }
+    editor.last_tick = Instant::now();
+    // Primer fotograma al abrir (frame_time empieza en -1).
+    if editor.texture.is_none() && editor.decoder.is_some() {
+        let target = editor.playhead;
+        advance_to(editor, ui.ctx(), target);
+    }
+
+    // Resultado de la exportación en segundo plano.
+    let finished = match &editor.export {
+        Some(job) => job.receiver.try_recv().ok(),
+        None => None,
+    };
+    if let Some(result) = finished {
+        editor.export = None;
+        match result {
+            Ok(path) => editor.exported = Some(path),
+            Err(error) => editor.error = Some(error),
+        }
+    }
+
+    // Cabecera con el nombre del archivo.
+    ui.horizontal(|ui| {
+        ui.label(
+            i18n::rich_text(
+                editor
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+            )
+            .size(14.0)
+            .color(theme::text()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::ghost_button(ui, "Cerrar", true).clicked() {
+                close = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    widgets::hairline(ui);
+    ui.add_space(10.0);
+
+    if let Some(error) = &editor.error {
+        ui.label(
+            i18n::rich_text(error.as_str())
+                .size(11.0)
+                .color(theme::rec()),
+        );
+        ui.add_space(6.0);
+    }
+
+    ui.horizontal_top(|ui| {
+        // ---- Vista previa + línea de tiempo ----
+        let preview_width = (ui.available_width() - 300.0).max(420.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(preview_width, ui.available_height()),
+            Layout::top_down(Align::Min),
+            |ui| {
+                preview_area(editor, ui);
+                ui.add_space(8.0);
+                timeline(editor, ui);
+                ui.add_space(6.0);
+                playback_controls(editor, ui);
+            },
+        );
+        ui.add_space(12.0);
+        // ---- Herramientas ----
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), ui.available_height()),
+            Layout::top_down(Align::Min),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        tools_panel(editor, ui);
+                    });
+            },
+        );
+    });
+    close
+}
+
+/// Imagen del vídeo con los trazos activos y el dibujo en curso.
+fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
+    let width = ui.available_width();
+    let aspect = editor
+        .info
+        .map(|info| info.height as f32 / info.width.max(1) as f32)
+        .unwrap_or(9.0 / 16.0);
+    let height = (width * aspect).clamp(180.0, ui.available_height() - 140.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, Rounding::same(12.0), Color32::BLACK);
+
+    if let Some(texture) = &editor.texture {
+        let tex_size = egui::vec2(texture.size()[0] as f32, texture.size()[1] as f32);
+        let scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y);
+        let size = tex_size * scale;
+        let image_rect = Rect::from_center_size(rect.center(), size);
+        ui.put(
+            image_rect,
+            egui::Image::new(egui::load::SizedTexture::new(texture.id(), size)),
+        );
+
+        // Dibujo de anotaciones sobre la imagen.
+        let response = ui.interact(image_rect, ui.id().with("editor-dibujo"), Sense::drag());
+        let to_norm = |position: egui::Pos2| {
+            (
+                ((position.x - image_rect.left()) / image_rect.width()).clamp(0.0, 1.0),
+                ((position.y - image_rect.top()) / image_rect.height()).clamp(0.0, 1.0),
+            )
+        };
+        if response.drag_started()
+            && let Some(position) = response.interact_pointer_pos()
+        {
+            editor.current = Some(Stroke {
+                tool: editor.tool,
+                color: editor.color,
+                width: 0.0035,
+                points: vec![to_norm(position)],
+            });
+        }
+        if response.dragged()
+            && let Some(position) = response.interact_pointer_pos()
+            && let Some(stroke) = &mut editor.current
+        {
+            let point = to_norm(position);
+            let last = *stroke.points.last().unwrap();
+            let (dx, dy) = (point.0 - last.0, point.1 - last.1);
+            if (dx * dx + dy * dy).sqrt() > 0.003 {
+                match stroke.tool {
+                    AnnotationTool::Pen => stroke.points.push(point),
+                    _ => {
+                        stroke.points.truncate(1);
+                        stroke.points.push(point);
+                    }
+                }
+            }
+        }
+        if response.drag_stopped()
+            && let Some(stroke) = editor.current.take()
+            && stroke.points.len() >= 2
+        {
+            let start = editor.playhead;
+            let end = (start + 3.0).min(editor.duration());
+            editor.strokes.push(EditorStroke { stroke, start, end });
+        }
+
+        let painter = ui.painter();
+        for timed in &editor.strokes {
+            if editor.playhead >= timed.start && editor.playhead <= timed.end {
+                paint_stroke(painter, image_rect, &timed.stroke);
+            }
+        }
+        if let Some(stroke) = &editor.current {
+            paint_stroke(painter, image_rect, stroke);
+        }
+    } else {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            i18n::t("Cargando vista previa…"),
+            FontId::proportional(12.0),
+            theme::muted(),
+        );
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+/// Línea de tiempo con recorte, trazos y cabezal.
+fn timeline(editor: &mut EditorState, ui: &mut egui::Ui) {
+    let duration = editor.duration().max(0.1);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::click_and_drag());
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::same(8.0), theme::ink());
+    let to_x = |seconds: f64| rect.left() + (seconds / duration) as f32 * rect.width();
+    // Zona de recorte.
+    let trim = Rect::from_min_max(
+        egui::pos2(to_x(editor.trim_start), rect.top()),
+        egui::pos2(to_x(editor.trim_end), rect.bottom()),
+    );
+    painter.rect_filled(trim, Rounding::same(6.0), theme::card_hover());
+    // Ventanas de cada trazo.
+    for timed in &editor.strokes {
+        let start = to_x(timed.start);
+        let end = to_x(timed.end).max(start + 3.0);
+        painter.rect_filled(
+            Rect::from_min_max(
+                egui::pos2(start, rect.center().y - 4.0),
+                egui::pos2(end, rect.center().y + 4.0),
+            ),
+            Rounding::same(2.0),
+            theme::amber().gamma_multiply(0.8),
+        );
+    }
+    // Cabezal.
+    let x = to_x(editor.playhead);
+    painter.line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        PaintStroke::new(2.0_f32, theme::teal()),
+    );
+
+    if (response.clicked() || response.dragged())
+        && let Some(position) = response.interact_pointer_pos()
+    {
+        let target = (((position.x - rect.left()) / rect.width()) as f64 * duration)
+            .clamp(editor.trim_start, editor.trim_end);
+        seek_to(editor, ui.ctx(), target);
+    }
+}
+
+fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        let label = if editor.playing {
+            "Pausar"
+        } else {
+            "Reproducir"
+        };
+        if widgets::ghost_button(ui, label, true).clicked() {
+            editor.playing = !editor.playing;
+            editor.last_tick = Instant::now();
+            let target = editor.playhead;
+            advance_to(editor, ui.ctx(), target);
+        }
+        ui.label(
+            i18n::rich_text(format!(
+                "{} / {}",
+                fmt_time(Duration::from_secs_f64(editor.playhead)),
+                fmt_time(Duration::from_secs_f64(editor.duration()))
+            ))
+            .font(FontId::monospace(11.0))
+            .color(theme::muted()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                i18n::rich_text(format!(
+                    "{:.0}%",
+                    editor.playhead / editor.duration().max(0.1) * 100.0
+                ))
+                .size(10.5)
+                .color(theme::dim()),
+            );
+        });
+    });
+}
+
+fn tools_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
+    widgets::section_title(ui, "Anotaciones");
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for tool in AnnotationTool::ALL {
+            if ui
+                .selectable_label(editor.tool == tool, i18n::t(tool.label()))
+                .clicked()
+            {
+                editor.tool = tool;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        for color in [
+            [255u8, 70, 84],
+            [242, 184, 75],
+            [61, 217, 194],
+            [255, 255, 255],
+        ] {
+            let selected = editor.color == color;
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
+            ui.painter().circle_filled(
+                rect.center(),
+                7.0,
+                Color32::from_rgb(color[0], color[1], color[2]),
+            );
+            if selected {
+                ui.painter().circle_stroke(
+                    rect.center(),
+                    8.5,
+                    PaintStroke::new(1.5_f32, theme::text()),
+                );
+            }
+            if response.clicked() {
+                editor.color = color;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if widgets::ghost_button(ui, "Deshacer", true).clicked() {
+            editor.strokes.pop();
+        }
+        if widgets::ghost_button(ui, "Borrar todo", true).clicked() {
+            editor.strokes.clear();
+        }
+    });
+    ui.label(
+        i18n::rich_text("Se dibuja al reproducir: el trazo dura 3 s desde el cabezal.")
+            .size(10.0)
+            .color(theme::dim()),
+    );
+    ui.label(
+        i18n::rich_text("Atajos: Espacio reproducir/pausar · F8 deshacer · F9 exportar.")
+            .size(10.0)
+            .color(theme::dim()),
+    );
+
+    ui.add_space(10.0);
+    widgets::hairline(ui);
+    ui.add_space(8.0);
+    widgets::section_title(ui, "Recorte");
+    ui.add_space(4.0);
+    let duration = editor.duration() as f32;
+    ui.horizontal(|ui| {
+        ui.label(i18n::rich_text("Inicio").size(11.0).color(theme::muted()));
+        ui.add(
+            egui::DragValue::new(&mut editor.trim_start)
+                .speed(0.1)
+                .range(0.0..=editor.trim_end as f32)
+                .suffix(" s"),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label(i18n::rich_text("Fin").size(11.0).color(theme::muted()));
+        ui.add(
+            egui::DragValue::new(&mut editor.trim_end)
+                .speed(0.1)
+                .range(editor.trim_start as f32..=duration)
+                .suffix(" s"),
+        );
+    });
+
+    ui.add_space(10.0);
+    widgets::hairline(ui);
+    ui.add_space(8.0);
+    if let Some(job) = &editor.export {
+        let progress = job.progress.load(Ordering::Relaxed) as f32 / 100.0;
+        ui.add(egui::ProgressBar::new(progress).text(i18n::t("Exportando…")));
+    } else if widgets::accent_button(ui, "Exportar vídeo editado", true).clicked() {
+        start_export(editor);
+    }
+    if let Some(path) = &editor.exported {
+        ui.label(
+            i18n::rich_text(i18n::tr_args(
+                "Exportado: {}",
+                &[&path.file_name().unwrap_or_default().to_string_lossy()],
+            ))
+            .size(10.5)
+            .color(theme::teal()),
+        );
+        if widgets::ghost_button(ui, "Abrir carpeta", true).clicked()
+            && let Some(directory) = path.parent()
+        {
+            let _ = std::process::Command::new("explorer")
+                .arg(directory)
+                .spawn();
+        }
+    }
+}
+
+/// Decodifica hasta alcanzar el instante pedido.
+fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
+    while editor.frame_time < target {
+        let sample = match editor.decoder.as_mut() {
+            Some(decoder) => decoder.next_sample(),
+            None => return,
+        };
+        match sample {
+            Ok(Sample::Video(frame)) => {
+                let timestamp = frame.timestamp.as_secs_f64();
+                upload_frame(editor, ctx, frame.rgba);
+                editor.frame_time = timestamp;
+                if timestamp >= target {
+                    break;
+                }
+            }
+            Ok(Sample::Audio { .. }) => continue,
+            Ok(Sample::End) => {
+                editor.playing = false;
+                break;
+            }
+            Err(error) => {
+                editor.error = Some(format!("{error:#}"));
+                editor.playing = false;
+                break;
+            }
+        }
+    }
+}
+
+/// Salta a un instante: hacia delante decodifica, hacia atrás reabre.
+fn seek_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
+    editor.playhead = target;
+    if target < editor.frame_time {
+        match VideoDecoder::open(&editor.path) {
+            Ok(decoder) => {
+                editor.decoder = Some(decoder);
+                editor.frame_time = 0.0;
+            }
+            Err(error) => {
+                editor.error = Some(format!("{error:#}"));
+                return;
+            }
+        }
+    }
+    advance_to(editor, ctx, target);
+}
+
+fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
+    let Some(info) = editor.info else {
+        return;
+    };
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [info.width as usize, info.height as usize],
+        &rgba,
+    );
+    match &mut editor.texture {
+        Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+        None => {
+            editor.texture =
+                Some(ctx.load_texture("editor-frame", image, egui::TextureOptions::LINEAR));
+        }
+    }
+}
+
+fn start_export(editor: &mut EditorState) {
+    let progress = Arc::new(AtomicU32::new(0));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let stem = editor
+        .path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("grabacion")
+        .to_owned();
+    let output = editor.path.with_file_name(format!("{stem} (editado).mp4"));
+    let options = ExportOptions {
+        input: editor.path.clone(),
+        output,
+        start: editor.trim_start,
+        end: editor.trim_end,
+        strokes: editor
+            .strokes
+            .iter()
+            .map(|timed| TimedStroke {
+                stroke: timed.stroke.clone(),
+                start: timed.start,
+                end: timed.end,
+            })
+            .collect(),
+        progress: progress.clone(),
+    };
+    editor.exported = None;
+    editor.error = None;
+    std::thread::spawn(move || {
+        let result = media::export(options).map_err(|error| format!("{error:#}"));
+        let _ = sender.send(result);
+    });
+    editor.export = Some(ExportJob { progress, receiver });
+}
+
+/// Dibuja un trazo sobre la imagen de la vista previa.
+fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
+    if stroke.points.len() < 2 {
+        return;
+    }
+    let color = Color32::from_rgb(stroke.color[0], stroke.color[1], stroke.color[2]);
+    let map = |(x, y): (f32, f32)| rect.min + egui::vec2(x * rect.width(), y * rect.height());
+    let style = PaintStroke::new(2.0_f32, color);
+    match stroke.tool {
+        AnnotationTool::Pen => {
+            let points: Vec<egui::Pos2> = stroke.points.iter().map(|point| map(*point)).collect();
+            painter.add(egui::Shape::line(points, style));
+        }
+        AnnotationTool::Rectangle => {
+            let from = map(stroke.points[0]);
+            let to = map(*stroke.points.last().unwrap());
+            painter.rect_stroke(Rect::from_two_pos(from, to), 0.0, style);
+        }
+        AnnotationTool::Arrow => {
+            let from = map(stroke.points[0]);
+            let to = map(*stroke.points.last().unwrap());
+            painter.line_segment([from, to], style);
+            let direction = to - from;
+            if direction.length() < 1.0 {
+                return;
+            }
+            let direction = direction.normalized();
+            let head = 10.0;
+            for angle in [2.6f32, -2.6] {
+                let (sin, cos) = angle.sin_cos();
+                let end = to
+                    + egui::vec2(
+                        direction.x * cos - direction.y * sin,
+                        direction.x * sin + direction.y * cos,
+                    ) * head;
+                painter.line_segment([to, end], style);
+            }
+        }
+    }
+}

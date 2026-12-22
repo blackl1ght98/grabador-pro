@@ -38,9 +38,10 @@ use crate::{
 };
 
 mod about;
-mod annotations;
 mod capture_panel;
 mod chrome;
+mod editor;
+use editor::EditorState;
 mod hud;
 mod preview;
 mod transport;
@@ -138,8 +139,6 @@ pub struct App {
     audio_devices_refresh: Instant,
     /// Medidor en vivo del micrófono mientras se configura (pestaña Audio).
     mic_monitor: Option<Box<dyn MicLevelMonitor>>,
-    /// Herramientas y trazo en curso de las anotaciones.
-    annotation: annotations::AnnotationState,
     /// Ventana elegida como fuente de captura (alternativa a pantalla/zona).
     window_target: Option<WindowTarget>,
     window_list: Vec<WindowEntry>,
@@ -162,6 +161,7 @@ pub struct App {
     settings_open: bool,
     settings_tab: SettingsTab,
     about_open: bool,
+    editor: Option<EditorState>,
     light_theme: bool,
     language: crate::ui::i18n::Lang,
     autostart: bool,
@@ -229,7 +229,6 @@ enum Action {
     Stop,
     TogglePause,
     Marker,
-    ToggleAnnotation,
     NewRecording,
     OpenFolder(PathBuf),
     StartRegionPicker,
@@ -237,6 +236,7 @@ enum Action {
     OpenSettings,
     OpenSettingsTab(SettingsTab),
     OpenAbout,
+    Edit(PathBuf),
     CheckUpdates,
     OpenLog,
     OpenDownloads,
@@ -352,7 +352,6 @@ impl App {
                 .checked_sub(Duration::from_secs(60))
                 .unwrap_or_else(Instant::now),
             mic_monitor: None,
-            annotation: annotations::AnnotationState::default(),
             window_target: None,
             window_list: Vec::new(),
             last_window_refresh: Instant::now()
@@ -374,6 +373,7 @@ impl App {
             settings_open: false,
             settings_tab: SettingsTab::General,
             about_open: false,
+            editor: None,
             light_theme: config.light_theme,
             language: crate::ui::i18n::Lang::from_code(&config.language),
             autostart: config.autostart,
@@ -639,7 +639,6 @@ impl App {
         // el hilo de audio de la grabación.
         self.mic_monitor = None;
         self.markers.clear();
-        self.annotation.reset_current();
         // La ventana de la app no debe salir en el vídeo (y menos aún la
         // vista previa que se usa para anotar).
         set_main_window_capture_affinity(true);
@@ -889,7 +888,6 @@ impl App {
             Some(Action::Stop) => self.stop_recording(),
             Some(Action::TogglePause) => self.toggle_pause(),
             Some(Action::Marker) => self.add_marker(),
-            Some(Action::ToggleAnnotation) => self.toggle_annotation(),
             Some(Action::NewRecording) => {
                 self.preview_texture = None;
                 self.level_smooth = 0.0;
@@ -913,6 +911,7 @@ impl App {
                 self.settings_tab = tab;
             }
             Some(Action::OpenAbout) => self.about_open = true,
+            Some(Action::Edit(path)) => self.open_editor(&path),
             Some(Action::CheckUpdates) => {
                 self.settings_open = true;
                 self.settings_tab = SettingsTab::Actualizaciones;
@@ -1391,6 +1390,7 @@ impl eframe::App for App {
             }
         }
         self.about_window(ctx);
+        self.editor_window(ctx);
 
         egui::TopBottomPanel::bottom("transporte")
             .frame(

@@ -189,6 +189,9 @@ impl App {
                         {
                             *action = Some(Action::OpenFolder(dir.to_path_buf()));
                         }
+                        if widgets::ghost_button(ui, "Editar", true).clicked() {
+                            *action = Some(Action::Edit(path.clone()));
+                        }
                     });
                 });
             }

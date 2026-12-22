@@ -1,6 +1,6 @@
 [package]
 name = "grabador-pro"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Grabador de pantalla con audio del sistema para Windows"
 
@@ -31,6 +31,7 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
 
 
 
