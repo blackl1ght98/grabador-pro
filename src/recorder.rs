@@ -31,11 +31,12 @@ use windows_capture::{
     monitor::Monitor,
     settings::{
         ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+        GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     },
+    window::Window,
 };
 
-use crate::audio;
+use crate::{audio, diagnostics::diag};
 
 /// Ancho máximo de la miniatura que se muestra en la vista previa.
 const PREVIEW_WIDTH: usize = 420;
@@ -90,6 +91,8 @@ pub struct RecorderConfig {
     pub output_path: PathBuf,
     /// Zona a grabar; `None` graba la pantalla completa.
     pub region: Option<Region>,
+    /// Ventana a grabar; tiene prioridad sobre monitor y zona.
+    pub window: Option<WindowTarget>,
     /// Sesión ligera: captura una sola imagen completa de la pantalla
     /// (sin encoder ni audio) para el selector de zona.
     pub screenshot_mode: bool,
@@ -101,6 +104,15 @@ pub struct RecorderConfig {
     pub audio_device: Option<String>,
     /// Ganancia del audio del sistema.
     pub audio_gain: f32,
+    /// Mezcla el micrófono predeterminado con el audio del sistema.
+    pub capture_microphone: bool,
+}
+
+/// Ventana elegida para la captura: identificador nativo y título legible.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowTarget {
+    pub hwnd: isize,
+    pub title: String,
 }
 
 /// Miniatura RGBA reducida para la vista previa de la interfaz.
@@ -115,6 +127,8 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// `true` mientras el hilo de captura está activo.
     pub capture_alive: AtomicBool,
+    /// `true` mientras la grabación está en pausa (no se codifican fotogramas).
+    pub paused: AtomicBool,
     pub video_frames: AtomicU64,
     /// Pico de audio actual codificado como bits de `f32`.
     pub level: AtomicU32,
@@ -123,13 +137,18 @@ pub struct Shared {
     pub preview: Mutex<Option<PreviewFrame>>,
     /// Imagen completa de la pantalla (modo captura).
     pub screenshot: Mutex<Option<PreviewFrame>>,
-    pub size: (u32, u32),
     pub region: Option<Region>,
+    /// Título de la ventana capturada, si la hay.
+    pub window_title: Option<String>,
     /// Ruta final del video.
     pub output_path: PathBuf,
     /// Ruta temporal mientras se graba; se renombra al finalizar.
     pub temp_path: PathBuf,
     pub started: Instant,
+    /// Tiempo acumulado en pausa, para mostrar la duración real grabada y
+    /// desplazar los timestamps del video al reanudar.
+    pause_total_ns: AtomicU64,
+    pause_began: Mutex<Option<Instant>>,
     pub max_duration: Option<Duration>,
     pub max_bytes: Option<u64>,
     pub audio_gain: f32,
@@ -150,6 +169,42 @@ impl Shared {
 
     pub fn level(&self) -> f32 {
         f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    /// Pide pausar la grabación; el hilo de captura deja de enviar fotogramas
+    /// y el de audio descarta el sonido entrante manteniendo el reloj.
+    pub fn request_pause(&self) {
+        if !self.paused.swap(true, Ordering::SeqCst) {
+            *self.pause_began.lock().unwrap() = Some(Instant::now());
+        }
+    }
+
+    pub fn request_resume(&self) {
+        if self.paused.swap(false, Ordering::SeqCst)
+            && let Some(began) = self.pause_began.lock().unwrap().take()
+        {
+            self.pause_total_ns
+                .fetch_add(began.elapsed().as_nanos() as u64, Ordering::SeqCst);
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Desplazamiento acumulado de la pausa en unidades de 100 ns (las del
+    /// timestamp de video), para que el MP4 no contenga el tiempo pausado.
+    pub fn pause_shift_100ns(&self) -> i64 {
+        (self.pause_total_ns.load(Ordering::Relaxed) / 100) as i64
+    }
+
+    /// Tiempo grabado sin contar las pausas.
+    pub fn active_elapsed(&self) -> Duration {
+        let mut paused = Duration::from_nanos(self.pause_total_ns.load(Ordering::Relaxed));
+        if let Some(began) = *self.pause_began.lock().unwrap() {
+            paused += began.elapsed();
+        }
+        self.started.elapsed().saturating_sub(paused)
     }
 }
 
@@ -211,6 +266,53 @@ impl CaptureHandler {
         }
         capture_control.stop();
     }
+    /// Crea el encoder con el tamaño real del primer fotograma: así la captura
+    /// de ventanas o de zonas usa exactamente el tamaño que entrega Windows.
+    fn ensure_encoder(&self, frame: &Frame) -> bool {
+        if self.shared.screenshot_mode || self.shared.encoder.lock().unwrap().is_some() {
+            return true;
+        }
+        let (width, height) = match self.shared.region {
+            Some(region) => (region.width, region.height),
+            None => (frame.width(), frame.height()),
+        };
+        if width < 2 || height < 2 {
+            self.shared
+                .set_error(format!("Tamaño de captura no válido: {width}×{height}"));
+            return false;
+        }
+
+        let video = VideoSettingsBuilder::new(width, height)
+            .sub_type(VideoSettingsSubType::H264)
+            .bitrate(self.shared.bitrate)
+            .frame_rate(self.shared.fps);
+        let audio = if self.shared.capture_audio {
+            AudioSettingsBuilder::new()
+        } else {
+            AudioSettingsBuilder::new().disabled(true)
+        };
+
+        match VideoEncoder::new(
+            video,
+            audio,
+            ContainerSettingsBuilder::new(),
+            &self.shared.temp_path,
+        ) {
+            Ok(encoder) => {
+                *self.shared.encoder.lock().unwrap() = Some(encoder);
+                diag!(
+                    "Encoder MP4 creado: {width}×{height} · {} fps",
+                    self.shared.fps
+                );
+                true
+            }
+            Err(error) => {
+                self.shared
+                    .set_error(format!("No se pudo crear el encoder de video: {error}"));
+                false
+            }
+        }
+    }
 }
 
 impl GraphicsCaptureApiHandler for CaptureHandler {
@@ -219,32 +321,6 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         let shared = ctx.flags.shared;
-
-        if !shared.screenshot_mode {
-            let (width, height) = match shared.region {
-                Some(region) => (region.width, region.height),
-                None => shared.size,
-            };
-
-            let video = VideoSettingsBuilder::new(width, height)
-                .sub_type(VideoSettingsSubType::H264)
-                .bitrate(shared.bitrate)
-                .frame_rate(shared.fps);
-            let audio = if shared.capture_audio {
-                AudioSettingsBuilder::new()
-            } else {
-                AudioSettingsBuilder::new().disabled(true)
-            };
-
-            let encoder = VideoEncoder::new(
-                video,
-                audio,
-                ContainerSettingsBuilder::new(),
-                &shared.temp_path,
-            )?;
-            *shared.encoder.lock().unwrap() = Some(encoder);
-        }
-
         Ok(Self {
             shared,
             last_preview: Instant::now()
@@ -287,6 +363,17 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             return Ok(());
         }
 
+        // En pausa no se envían fotogramas al encoder: el hilo de audio sigue
+        // el reloj con silencio y el video queda alineado al reanudar.
+        if self.shared.is_paused() {
+            return Ok(());
+        }
+
+        if !self.ensure_encoder(frame) {
+            self.finalize(capture_control);
+            return Ok(());
+        }
+
         let preview_due = self.last_preview.elapsed() >= self.shared.preview_interval;
 
         if let Some(region) = self.shared.region {
@@ -323,7 +410,10 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
 
             let mut slot = self.shared.encoder.lock().unwrap();
             if let Some(encoder) = slot.as_mut()
-                && let Err(e) = encoder.send_frame_buffer(&self.flip_buffer, timestamp)
+                && let Err(e) = encoder.send_frame_buffer(
+                    &self.flip_buffer,
+                    timestamp.saturating_sub(self.shared.pause_shift_100ns()),
+                )
             {
                 drop(slot);
                 self.shared
@@ -331,23 +421,63 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 self.finalize(capture_control);
             }
         } else {
-            if preview_due {
-                self.last_preview = Instant::now();
-                if let Ok(buffer) = frame.buffer() {
-                    let (width, height) = (buffer.width() as usize, buffer.height() as usize);
-                    let data = buffer.as_nopadding_buffer(&mut self.raw_buffer);
-                    publish_preview(&self.shared, data, width, height);
+            let shift = self.shared.pause_shift_100ns();
+            if shift > 0 {
+                // Después de una pausa el video se corta igual que el audio:
+                // el timestamp se desplaza y se envía por la ruta de búfer,
+                // que permite fijarlo.
+                let timestamp = match frame.timestamp() {
+                    Ok(time) => time.Duration,
+                    Err(e) => {
+                        self.shared
+                            .set_error(format!("No se pudo leer el tiempo del fotograma: {e}"));
+                        self.finalize(capture_control);
+                        return Ok(());
+                    }
+                };
+                let Ok(buffer) = frame.buffer() else {
+                    self.shared
+                        .set_error("No se pudo leer el fotograma capturado".to_owned());
+                    self.finalize(capture_control);
+                    return Ok(());
+                };
+                let (width, height) = (buffer.width(), buffer.height());
+                let data = buffer.as_nopadding_buffer(&mut self.raw_buffer);
+                if preview_due {
+                    self.last_preview = Instant::now();
+                    publish_preview(&self.shared, data, width as usize, height as usize);
                 }
-            }
+                flip_rows(data, width, height, &mut self.flip_buffer);
 
-            let mut slot = self.shared.encoder.lock().unwrap();
-            if let Some(encoder) = slot.as_mut()
-                && let Err(e) = encoder.send_frame(frame)
-            {
-                drop(slot);
-                self.shared
-                    .set_error(format!("Error al codificar el video: {e}"));
-                self.finalize(capture_control);
+                let mut slot = self.shared.encoder.lock().unwrap();
+                if let Some(encoder) = slot.as_mut()
+                    && let Err(e) = encoder
+                        .send_frame_buffer(&self.flip_buffer, timestamp.saturating_sub(shift))
+                {
+                    drop(slot);
+                    self.shared
+                        .set_error(format!("Error al codificar el video: {e}"));
+                    self.finalize(capture_control);
+                }
+            } else {
+                if preview_due {
+                    self.last_preview = Instant::now();
+                    if let Ok(buffer) = frame.buffer() {
+                        let (width, height) = (buffer.width() as usize, buffer.height() as usize);
+                        let data = buffer.as_nopadding_buffer(&mut self.raw_buffer);
+                        publish_preview(&self.shared, data, width, height);
+                    }
+                }
+
+                let mut slot = self.shared.encoder.lock().unwrap();
+                if let Some(encoder) = slot.as_mut()
+                    && let Err(e) = encoder.send_frame(frame)
+                {
+                    drop(slot);
+                    self.shared
+                        .set_error(format!("Error al codificar el video: {e}"));
+                    self.finalize(capture_control);
+                }
             }
         }
 
@@ -370,15 +500,40 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn start(config: RecorderConfig) -> Result<Self> {
-        let monitor = Monitor::from_index(config.monitor_index + 1)
-            .map_err(|e| anyhow!("No se pudo abrir la pantalla seleccionada: {e}"))?;
-        let width = monitor
-            .width()
-            .map_err(|e| anyhow!("No se pudo leer el tamaño de la pantalla: {e}"))?;
-        let height = monitor
-            .height()
-            .map_err(|e| anyhow!("No se pudo leer el tamaño de la pantalla: {e}"))?;
-        let region = config.region.map(|region| region.clamp_to(width, height));
+        // Ventana concreta o monitor completo.
+        let window = match &config.window {
+            Some(target) => Some(resolve_window(target)?),
+            None => None,
+        };
+        let monitor = if window.is_none() {
+            Some(
+                Monitor::from_index(config.monitor_index + 1)
+                    .map_err(|e| anyhow!("No se pudo abrir la pantalla seleccionada: {e}"))?,
+            )
+        } else {
+            None
+        };
+        let (width, height) = match (&monitor, &window) {
+            (Some(monitor), _) => (
+                monitor
+                    .width()
+                    .map_err(|e| anyhow!("No se pudo leer el tamaño de la pantalla: {e}"))?,
+                monitor
+                    .height()
+                    .map_err(|e| anyhow!("No se pudo leer el tamaño de la pantalla: {e}"))?,
+            ),
+            (_, Some(window)) => (
+                window.width().unwrap_or(1920).max(2) as u32,
+                window.height().unwrap_or(1080).max(2) as u32,
+            ),
+            _ => (1920, 1080),
+        };
+        // La zona solo tiene sentido sobre un monitor; la ventana se graba entera.
+        let region = if window.is_some() {
+            None
+        } else {
+            config.region.map(|region| region.clamp_to(width, height))
+        };
         let temp_path = if config.screenshot_mode {
             config.output_path.clone()
         } else {
@@ -395,17 +550,20 @@ impl Recorder {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             capture_alive: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             video_frames: AtomicU64::new(0),
             level: AtomicU32::new(0.0f32.to_bits()),
             error: Mutex::new(None),
             encoder: Mutex::new(None),
             preview: Mutex::new(None),
             screenshot: Mutex::new(None),
-            size: (width, height),
             region,
+            window_title: config.window.as_ref().map(|window| window.title.clone()),
             output_path: config.output_path.clone(),
             temp_path,
             started: Instant::now(),
+            pause_total_ns: AtomicU64::new(0),
+            pause_began: Mutex::new(None),
             max_duration: config.max_duration,
             max_bytes: config.max_bytes,
             audio_gain: config.audio_gain,
@@ -420,6 +578,20 @@ impl Recorder {
             },
         });
 
+        diag!(
+            "Grabación solicitada: monitor={:?} · ventana={:?} · {}×{} · región={:?} · fps={} · bitrate={} · audio={} · micro={} · salida={}",
+            config.monitor_index,
+            config.window.as_ref().map(|window| window.title.as_str()),
+            width,
+            height,
+            region,
+            config.fps,
+            config.bitrate,
+            config.capture_audio,
+            config.capture_microphone,
+            config.output_path.display()
+        );
+
         let capture_thread = {
             let shared = shared.clone();
             let fps = config.fps;
@@ -427,21 +599,15 @@ impl Recorder {
                 .name("grabador-video".into())
                 .spawn(move || {
                     shared.capture_alive.store(true, Ordering::Relaxed);
-                    let settings = Settings::new(
-                        monitor,
-                        CursorCaptureSettings::WithCursor,
-                        DrawBorderSettings::WithoutBorder,
-                        SecondaryWindowSettings::Default,
-                        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(
-                            1000 / fps.max(1) as u64,
-                        )),
-                        DirtyRegionSettings::Default,
-                        ColorFormat::Bgra8,
-                        HandlerFlags {
-                            shared: shared.clone(),
-                        },
-                    );
-                    if let Err(e) = CaptureHandler::start(settings) {
+                    let result = if let Some(window) = window {
+                        capture_window(window, shared.clone(), fps)
+                    } else if let Some(monitor) = monitor {
+                        capture_monitor(monitor, shared.clone(), fps)
+                    } else {
+                        Err("No hay destino de captura".to_owned())
+                    };
+                    if let Err(e) = result {
+                        diag!("Captura detenida con error: {e}");
                         shared.set_error(format!("La captura de pantalla falló: {e}"));
                     }
                     shared.capture_alive.store(false, Ordering::Relaxed);
@@ -450,7 +616,11 @@ impl Recorder {
         };
 
         let audio_thread = if config.capture_audio && !config.screenshot_mode {
-            Some(audio::spawn(shared.clone(), config.audio_device.clone())?)
+            Some(audio::spawn(
+                shared.clone(),
+                config.audio_device.clone(),
+                config.capture_microphone,
+            )?)
         } else {
             None
         };
@@ -469,7 +639,7 @@ impl Recorder {
                             }
                             let time_exceeded = shared
                                 .max_duration
-                                .is_some_and(|limit| shared.started.elapsed() >= limit);
+                                .is_some_and(|limit| shared.active_elapsed() >= limit);
                             let size_exceeded = shared.max_bytes.is_some_and(|limit| {
                                 std::fs::metadata(&shared.temp_path)
                                     .map(|metadata| metadata.len() >= limit)
@@ -548,11 +718,67 @@ impl Recorder {
             .unwrap_or(false);
 
         match (has_file, warning) {
-            (true, warning) => Ok((final_path, warning)),
-            (false, Some(err)) => Err(anyhow!(err)),
-            (false, None) => Err(anyhow!("No se creó ningún archivo de video")),
+            (true, warning) => {
+                diag!(
+                    "Grabación finalizada: {} · advertencia={:?}",
+                    final_path.display(),
+                    warning
+                );
+                Ok((final_path, warning))
+            }
+            (false, Some(err)) => {
+                diag!("Grabación fallida: {err}");
+                Err(anyhow!(err))
+            }
+            (false, None) => {
+                diag!("Grabación fallida: no se creó ningún archivo de video");
+                Err(anyhow!("No se creó ningún archivo de video"))
+            }
         }
     }
+}
+
+/// Localiza la ventana elegida: por handle si sigue viva o por título exacto.
+fn resolve_window(target: &WindowTarget) -> Result<Window> {
+    let window = Window::from_raw_hwnd(target.hwnd as *mut std::ffi::c_void);
+    if window.is_valid() {
+        return Ok(window);
+    }
+    Window::from_name(&target.title)
+        .map_err(|_| anyhow!("La ventana «{}» ya no está abierta", target.title))
+}
+
+fn capture_settings<T: TryInto<GraphicsCaptureItemType>>(
+    item: T,
+    shared: Arc<Shared>,
+    fps: u32,
+) -> Settings<HandlerFlags, T> {
+    Settings::new(
+        item,
+        CursorCaptureSettings::WithCursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1000 / fps.max(1) as u64)),
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        HandlerFlags { shared },
+    )
+}
+
+fn capture_monitor(
+    monitor: Monitor,
+    shared: Arc<Shared>,
+    fps: u32,
+) -> std::result::Result<(), String> {
+    CaptureHandler::start(capture_settings(monitor, shared, fps)).map_err(|e| e.to_string())
+}
+
+fn capture_window(
+    window: Window,
+    shared: Arc<Shared>,
+    fps: u32,
+) -> std::result::Result<(), String> {
+    CaptureHandler::start(capture_settings(window, shared, fps)).map_err(|e| e.to_string())
 }
 
 impl Drop for Recorder {

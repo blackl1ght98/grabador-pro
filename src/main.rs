@@ -4,10 +4,14 @@
 
 mod app;
 mod audio;
+mod autostart;
 mod config;
+mod diagnostics;
+mod i18n;
 mod recorder;
 mod screenshot;
 mod theme;
+mod tray;
 mod updater;
 mod widgets;
 
@@ -16,6 +20,17 @@ use std::{path::PathBuf, time::Duration};
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    diagnostics::init();
+    diagnostics::write(format!(
+        "Grabador Pro {} · inicio · args={:?}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::args().skip(1).collect::<Vec<_>>()
+    ));
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        diagnostics::write(format!("PÁNICO: {info}"));
+        default_hook(info);
+    }));
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--selftest") {
@@ -42,6 +57,22 @@ fn main() -> eframe::Result {
                 Err(error) => println!("ERROR: {error}"),
             },
             Ok(None) => println!("Sin actualizaciones que instalar."),
+            Err(error) => println!("ERROR: {error}"),
+        }
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--list-windows") {
+        match windows_capture::window::Window::enumerate() {
+            Ok(windows) => {
+                for window in windows {
+                    if let Ok(title) = window.title()
+                        && !title.is_empty()
+                    {
+                        println!("{title}");
+                    }
+                }
+            }
             Err(error) => println!("ERROR: {error}"),
         }
         return Ok(());
@@ -87,6 +118,24 @@ fn main() -> eframe::Result {
             .position(|a| a == "--max-mb")
             .and_then(|i| args.get(i + 1))
             .and_then(|value| value.parse().ok());
+        let window = args
+            .iter()
+            .position(|a| a == "--window")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|title| {
+                windows_capture::window::Window::from_contains_name(title)
+                    .ok()
+                    .map(|window| recorder::WindowTarget {
+                        hwnd: window.as_raw_hwnd() as isize,
+                        title: window.title().unwrap_or_else(|_| title.clone()),
+                    })
+            });
+        let pause_seconds = args
+            .iter()
+            .position(|a| a == "--pause-seconds")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|value| value.parse::<u64>().ok());
+        let capture_microphone = args.iter().any(|a| a == "--mic");
         headless_record(
             seconds,
             output,
@@ -94,6 +143,9 @@ fn main() -> eframe::Result {
             audio_device,
             audio_gain,
             max_megabytes,
+            window,
+            pause_seconds,
+            capture_microphone,
         );
         return Ok(());
     }
@@ -152,6 +204,7 @@ fn selftest() {
 }
 
 /// Grabación de prueba sin interfaz, útil para verificar el pipeline.
+#[allow(clippy::too_many_arguments)]
 fn headless_record(
     seconds: u64,
     output: PathBuf,
@@ -159,6 +212,9 @@ fn headless_record(
     audio_device: Option<String>,
     audio_gain: f32,
     max_megabytes: Option<u32>,
+    window: Option<recorder::WindowTarget>,
+    pause_seconds: Option<u64>,
+    capture_microphone: bool,
 ) {
     let config = recorder::RecorderConfig {
         monitor_index: 0,
@@ -167,20 +223,40 @@ fn headless_record(
         capture_audio: true,
         output_path: output,
         region,
+        window,
         screenshot_mode: false,
-        max_duration: Some(Duration::from_secs(seconds)),
+        max_duration: Some(Duration::from_secs(
+            seconds + pause_seconds.unwrap_or(0) + 1,
+        )),
         max_bytes: max_megabytes
             .map(|mb| mb as u64 * 1_000_000)
             .or(Some(500_000_000)),
         audio_device,
         audio_gain,
+        capture_microphone,
     };
     match recorder::Recorder::start(config) {
         Ok(recorder) => {
-            std::thread::sleep(Duration::from_secs(seconds));
+            let shared = recorder.shared().clone();
+            if let Some(pause) = pause_seconds {
+                std::thread::sleep(Duration::from_secs(1));
+                shared.request_pause();
+                std::thread::sleep(Duration::from_secs(pause));
+                shared.request_resume();
+                std::thread::sleep(Duration::from_secs(seconds.saturating_sub(1)));
+            } else {
+                std::thread::sleep(Duration::from_secs(seconds));
+            }
             match recorder.wait() {
                 Ok((path, warning)) => {
                     println!("OK {}", path.display());
+                    println!(
+                        "Fotogramas de video: {} · duración activa: {:.1} s",
+                        shared
+                            .video_frames
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        shared.active_elapsed().as_secs_f64()
+                    );
                     if let Some(warning) = warning {
                         println!("ADVERTENCIA: {warning}");
                     }

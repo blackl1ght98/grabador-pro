@@ -1,0 +1,265 @@
+//! Traducción de la interfaz (español → inglés).
+//!
+//! Los textos se escriben en español en el código y se traducen al mostrarse:
+//! el diccionario solo contiene las cadenas visibles, y lo que no está se deja
+//! tal cual (nombres de dispositivos, rutas, marcas…).
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use eframe::egui::RichText;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Es,
+    En,
+}
+
+impl Lang {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Es => "es",
+            Self::En => "en",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Self {
+        if code.eq_ignore_ascii_case("en") {
+            Self::En
+        } else {
+            Self::Es
+        }
+    }
+}
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+pub fn set(lang: Lang) {
+    LANG.store(
+        match lang {
+            Lang::Es => 0,
+            Lang::En => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub fn lang() -> Lang {
+    if LANG.load(Ordering::Relaxed) == 1 {
+        Lang::En
+    } else {
+        Lang::Es
+    }
+}
+
+/// Traduce un texto de la interfaz; devuelve el original si no hay entrada.
+pub fn tr(text: &str) -> String {
+    if lang() == Lang::Es {
+        return text.to_owned();
+    }
+    english(text)
+        .map(str::to_owned)
+        .unwrap_or_else(|| text.to_owned())
+}
+
+/// Igual que [`tr`] pero para cadenas estáticas.
+pub fn t(text: &'static str) -> &'static str {
+    if lang() == Lang::Es {
+        return text;
+    }
+    english(text).unwrap_or(text)
+}
+
+/// `RichText` con traducción automática, para no tocar cada etiqueta.
+pub fn rich_text(text: impl Into<String>) -> RichText {
+    let text = text.into();
+    if lang() == Lang::En {
+        let translated = english(&text).unwrap_or(text.as_str()).to_owned();
+        RichText::new(translated)
+    } else {
+        RichText::new(text)
+    }
+}
+
+/// Traduce una plantilla y sustituye cada `{}` por los argumentos, en orden.
+pub fn tr_args(template: &str, args: &[&str]) -> String {
+    let mut out = tr(template);
+    for arg in args {
+        if let Some(index) = out.find("{}") {
+            out.replace_range(index..index + 2, arg);
+        }
+    }
+    out
+}
+
+fn english(text: &str) -> Option<&'static str> {
+    let translation = match text {
+        // -- Ventana principal y estado ------------------------------------
+        "Listo" => "Ready",
+        "Cuenta atrás" => "Countdown",
+        "Grabando" => "Recording",
+        "Procesando" => "Processing",
+        "Guardado" => "Saved",
+        "Error" => "Error",
+        "Seleccionando zona" => "Selecting region",
+        "Captura" => "Capture",
+        "Pantalla" => "Screen",
+        "Pantalla principal" => "Primary display",
+        "Área" => "Area",
+        "Zona" => "Region",
+        "Ventana" => "Window",
+        "Fotogramas por segundo" => "Frames per second",
+        "Calidad" => "Quality",
+        "Alta" => "High",
+        "Equilibrada" => "Balanced",
+        "Compacta" => "Compact",
+        "bloqueado al grabar" => "locked while recording",
+        "Arrastra sobre la pantalla." => "Drag on the screen.",
+        "Elegir zona…" => "Select region…",
+        "Introducir valores" => "Enter values",
+        "Ventana a capturar" => "Window to capture",
+        "Actualizar lista" => "Refresh list",
+        "Elige una ventana…" => "Choose a window…",
+        "No hay ventanas disponibles." => "No windows available.",
+
+        // -- Transporte y vista previa -------------------------------------
+        "Grabar pantalla" => "Record screen",
+        "cuenta atrás de 3 segundos" => "3-second countdown",
+        "solo la zona elegida · cuenta atrás de 3 s" => {
+            "selected region only · 3-second countdown"
+        }
+        "Detener grabación" => "Stop recording",
+        "el video se guarda al detener" => "the video is saved when you stop",
+        "Grabación en pausa" => "Recording paused",
+        "pulsa Reanudar para continuar" => "press Resume to continue",
+        "Pausar" => "Pause",
+        "Reanudar" => "Resume",
+        "en pausa" => "paused",
+        "Comenzando…" => "Starting…",
+        "pulsa el botón para cancelar" => "press the button to cancel",
+        "Procesando video…" => "Processing video…",
+        "cerrando el archivo MP4" => "finalizing the MP4 file",
+        "Preparando la zona…" => "Preparing the region…",
+        "capturando la pantalla" => "capturing the screen",
+        "La vista previa aparece al grabar" => "The preview appears while recording",
+        "La grabación comienza" => "Recording starts",
+        "PAUSA" => "PAUSED",
+        "Procesando…" => "Finishing…",
+        "A" => "W",
+        "L" => "H",
+
+        // -- Pie y avisos ---------------------------------------------------
+        "Nueva grabación" => "New recording",
+        "Abrir carpeta" => "Open folder",
+        "Volver" => "Back",
+        "con advertencias" => "with warnings",
+        "Grabando en" => "Recording to",
+        "audio del sistema" => "system audio",
+        "Listo para grabar · MP4 con H.264 y AAC" => "Ready to record · MP4 with H.264 and AAC",
+        "Selecciona la zona en pantalla · Esc cancela" => {
+            "Select the region on screen · Esc cancels"
+        }
+        "Captura guardada: {}" => "Screenshot saved: {}",
+        "No se pudo guardar la captura: {}" => "Could not save the screenshot: {}",
+        "El cierre del video tardó demasiado; puede seguir procesándose en segundo plano" => {
+            "Closing the video took too long; it may still be processing in the background"
+        }
+        "El proceso de guardado terminó inesperadamente" => "The save process ended unexpectedly",
+
+        // -- Selector de zona ----------------------------------------------
+        "Arrastra para elegir la zona · Esc para cancelar" => {
+            "Drag to select the region · Esc to cancel"
+        }
+        "La grabación comienza · Esc para cancelar" => "Recording starts · Esc to cancel",
+
+        // -- Ajustes --------------------------------------------------------
+        "Ajustes" => "Settings",
+        "General" => "General",
+        "Atajo" => "Shortcuts",
+        "Historial" => "History",
+        "Acerca de" => "About",
+        "Actualizaciones" => "Updates",
+        "Los ajustes están bloqueados mientras se graba." => {
+            "Settings are locked while recording."
+        }
+        "Apariencia" => "Appearance",
+        "Tema" => "Theme",
+        "Oscuro" => "Dark",
+        "Claro" => "Light",
+        "Idioma" => "Language",
+        "Límites de grabación" => "Recording limits",
+        "Detener a los" => "Stop after",
+        "minutos · 0 = sin límite" => "minutes · 0 = no limit",
+        "Detener al llegar a" => "Stop at",
+        "MB · 0 = sin límite" => "MB · 0 = no limit",
+        "Guardar límites" => "Save limits",
+        "Graba lo que se reproduce en el equipo." => "Records what plays on the computer.",
+        "Audio del sistema" => "System audio",
+        "Micrófono" => "Microphone",
+        "Mezcla el micrófono predeterminado con el audio del sistema." => {
+            "Mixes the default microphone with system audio."
+        }
+        "Dispositivo de salida" => "Output device",
+        "Predeterminado" => "Default",
+        "Ganancia" => "Gain",
+        "Grabar / detener" => "Record / stop",
+        "Funciona desde cualquier aplicación." => "Works from any application.",
+        "Captura instantánea" => "Screenshot",
+        "Guarda un PNG de la pantalla sin grabar vídeo." => {
+            "Saves a PNG of the screen without recording video."
+        }
+        "Pausar / reanudar" => "Pause / resume",
+        "Solo actúa mientras se está grabando." => "Only works while recording.",
+        "Pulsa la combinación…" => "Press the combination…",
+        "Cambiar" => "Change",
+        "Atajos globales no disponibles en este sistema" => {
+            "Global shortcuts unavailable on this system"
+        }
+        "Atajos no registrados: {}" => "Shortcuts not registered: {}",
+        "{} ocupado" => "{} in use",
+        "Destino" => "Destination",
+        "Carpeta de grabaciones" => "Recordings folder",
+        "Cambiar carpeta…" => "Change folder…",
+        "Próximo archivo" => "Next file",
+        "Grabaciones recientes" => "Recent recordings",
+        "Aún no hay grabaciones en esta carpeta." => "No recordings in this folder yet.",
+        "Abrir" => "Open",
+        "Borrar" => "Delete",
+        "Grabador de pantalla con audio del sistema para Windows." => {
+            "Screen recorder with system audio for Windows."
+        }
+        "Versión instalada: {}" => "Installed version: {}",
+        "Buscar actualizaciones" => "Check for updates",
+        "Comprobando GitHub…" => "Checking GitHub…",
+        "Estás usando la última versión publicada." => {
+            "You are using the latest published version."
+        }
+        "Hay una compilación actualizada de {} ({})" => "There is an updated build of {} ({})",
+        "Versión {} disponible ({})" => "Version {} available ({})",
+        "Descargar e instalar" => "Download and install",
+        "Se instalará al cerrar la app y se abrirá sola." => {
+            "It will install when the app closes and reopen itself."
+        }
+        "Descargando actualización…" => "Downloading update…",
+        "Actualización preparada. Cerrando e instalando…" => {
+            "Update ready. Closing and installing…"
+        }
+        "El actualizador dejó error-actualizacion.txt junto al ejecutable." => {
+            "The updater left error-actualizacion.txt next to the executable."
+        }
+        "Abrir carpeta del proyecto" => "Open project folder",
+        "Registro de diagnóstico" => "Diagnostic log",
+        "Abrir registro" => "Open log",
+        "Iniciar con Windows" => "Start with Windows",
+        "Se abre automáticamente al iniciar sesión." => "Opens automatically when you sign in.",
+        "Minimizar a la bandeja" => "Minimize to tray",
+        "Al minimizar, la ventana se oculta junto al reloj." => {
+            "When minimized, the window hides next to the clock."
+        }
+        "Sistema" => "System",
+        "Mostrar Grabador Pro" => "Show Grabador Pro",
+        "Salir" => "Exit",
+
+        _ => return None,
+    };
+    Some(translation)
+}

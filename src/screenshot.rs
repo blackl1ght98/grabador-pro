@@ -29,11 +29,13 @@ pub fn capture(monitor_index: usize, output_dir: &Path) -> Result<PathBuf> {
         capture_audio: false,
         output_path: output.clone(),
         region: None,
+        window: None,
         screenshot_mode: true,
         max_duration: None,
         max_bytes: None,
         audio_device: None,
         audio_gain: 1.0,
+        capture_microphone: false,
     };
 
     let session = Recorder::start(config)?;

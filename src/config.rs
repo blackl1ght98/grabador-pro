@@ -15,6 +15,11 @@ pub const DEFAULT_SCREENSHOT_SHORTCUT: Shortcut = Shortcut {
     code: Code::Digit4,
 };
 
+pub const DEFAULT_PAUSE_SHORTCUT: Shortcut = Shortcut {
+    modifiers: Modifiers::ALT,
+    code: Code::Digit5,
+};
+
 /// Combinación de teclas del atajo global.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shortcut {
@@ -294,6 +299,20 @@ pub struct Config {
     /// Posición y tamaño recordados de la ventana.
     pub window_pos: Option<[f32; 2]>,
     pub window_size: Option<[f32; 2]>,
+    /// Atajo para pausar o reanudar la grabación.
+    pub pause_shortcut: Shortcut,
+    /// Mezcla el micrófono predeterminado con el audio del sistema.
+    pub capture_microphone: bool,
+    /// Título de la ventana que se quiere capturar; se intenta recuperar al abrir.
+    pub window_title: Option<String>,
+    /// Idioma de la interfaz: «es» o «en».
+    pub language: String,
+    /// Tema claro en lugar del oscuro.
+    pub light_theme: bool,
+    /// Arrancar con Windows (clave Run del usuario).
+    pub autostart: bool,
+    /// Ocultar la ventana en la bandeja del sistema al minimizar.
+    pub minimize_to_tray: bool,
 }
 
 impl Default for Config {
@@ -312,21 +331,24 @@ impl Default for Config {
             audio_gain: 1.0,
             window_pos: None,
             window_size: None,
+            pause_shortcut: DEFAULT_PAUSE_SHORTCUT,
+            capture_microphone: false,
+            window_title: None,
+            language: "es".to_owned(),
+            light_theme: false,
+            autostart: false,
+            minimize_to_tray: false,
         }
     }
 }
 
 impl Config {
     pub fn load() -> Self {
-        config_path()
-            .and_then(|path| Self::load_from(&path).ok())
-            .unwrap_or_default()
+        Self::load_from(&config_path()).unwrap_or_default()
     }
 
     pub fn save(&self) {
-        if let Some(path) = config_path() {
-            let _ = self.save_to(&path);
-        }
+        let _ = self.save_to(&config_path());
     }
 
     fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
@@ -383,6 +405,17 @@ impl Config {
                         config.window_size = Some([parts[0], parts[1]]);
                     }
                 }
+                "atajo_pausa" => {
+                    if let Some(shortcut) = Shortcut::parse(value) {
+                        config.pause_shortcut = shortcut;
+                    }
+                }
+                "microfono" => config.capture_microphone = value == "1",
+                "ventana" => config.window_title = Some(value.to_owned()),
+                "idioma" => config.language = value.to_owned(),
+                "tema_claro" => config.light_theme = value == "1",
+                "inicio_auto" => config.autostart = value == "1",
+                "bandeja" => config.minimize_to_tray = value == "1",
                 _ => {}
             }
         }
@@ -426,24 +459,38 @@ impl Config {
         if let Some(size) = self.window_size {
             text.push_str(&format!("ventana_tam={:.0},{:.0}\n", size[0], size[1]));
         }
+        text.push_str(&format!("atajo_pausa={}\n", self.pause_shortcut.label()));
+        text.push_str(&format!(
+            "microfono={}\n",
+            u8::from(self.capture_microphone)
+        ));
+        if let Some(title) = &self.window_title {
+            text.push_str(&format!("ventana={title}\n"));
+        }
+        text.push_str(&format!("idioma={}\n", self.language));
+        text.push_str(&format!("tema_claro={}\n", u8::from(self.light_theme)));
+        text.push_str(&format!("inicio_auto={}\n", u8::from(self.autostart)));
+        text.push_str(&format!("bandeja={}\n", u8::from(self.minimize_to_tray)));
         std::fs::write(path, text)
     }
 }
 
-fn config_path() -> Option<PathBuf> {
-    // Modo portable: con un archivo `portable.txt` junto al ejecutable, la
-    // configuración se guarda ahí en vez de en %APPDATA%.
+/// Carpeta de datos de la aplicación: junto al ejecutable en modo portable
+/// (con `portable.txt`) o en `%APPDATA%\GrabadorPro`.
+pub fn data_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
         && dir.join("portable.txt").exists()
     {
-        return Some(dir.join("config.txt"));
+        return dir.to_path_buf();
     }
-    std::env::var("APPDATA").ok().map(|appdata| {
-        PathBuf::from(appdata)
-            .join("GrabadorPro")
-            .join("config.txt")
-    })
+    std::env::var("APPDATA")
+        .map(|appdata| PathBuf::from(appdata).join("GrabadorPro"))
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn config_path() -> PathBuf {
+    data_dir().join("config.txt")
 }
 
 #[cfg(test)]
@@ -477,6 +524,13 @@ mod tests {
             audio_gain: 1.5,
             window_pos: Some([100.0, 200.0]),
             window_size: Some([1180.0, 780.0]),
+            pause_shortcut: Shortcut::parse("Alt+5").unwrap(),
+            capture_microphone: true,
+            window_title: Some("Bloc de notas".to_owned()),
+            language: "en".to_owned(),
+            light_theme: true,
+            autostart: true,
+            minimize_to_tray: true,
         };
         config.save_to(&path).unwrap();
         let loaded = Config::load_from(&path).unwrap();
@@ -493,6 +547,13 @@ mod tests {
         assert_eq!(loaded.audio_gain, 1.5);
         assert_eq!(loaded.window_pos, config.window_pos);
         assert_eq!(loaded.window_size, config.window_size);
+        assert_eq!(loaded.pause_shortcut, config.pause_shortcut);
+        assert!(loaded.capture_microphone);
+        assert_eq!(loaded.window_title, config.window_title);
+        assert_eq!(loaded.language, "en");
+        assert!(loaded.light_theme);
+        assert!(loaded.autostart);
+        assert!(loaded.minimize_to_tray);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

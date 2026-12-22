@@ -18,16 +18,17 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// Píldora compacta con punto de color opcional.
 pub fn pill(ui: &mut egui::Ui, label: &str, fg: Color32, dot: Option<Color32>) {
+    let label = crate::i18n::tr(label);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), fg);
+        .layout_no_wrap(label, FontId::proportional(12.0), fg);
     let mut size = galley.size() + egui::vec2(22.0, 10.0);
     if dot.is_some() {
         size.x += 12.0;
     }
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(size.y / 2.0), theme::CARD);
+    painter.rect_filled(rect, Rounding::same(size.y / 2.0), theme::card());
     let mut x = rect.left() + 11.0;
     if let Some(color) = dot {
         painter.circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.5, color);
@@ -41,12 +42,14 @@ pub fn pill(ui: &mut egui::Ui, label: &str, fg: Color32, dot: Option<Color32>) {
 }
 
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(13.0).color(theme::TEXT));
+    let text = crate::i18n::tr(text);
+    ui.label(egui::RichText::new(text).size(13.0).color(theme::text()));
     ui.add_space(2.0);
 }
 
 pub fn field_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(11.5).color(theme::MUTED));
+    let text = crate::i18n::tr(text);
+    ui.label(egui::RichText::new(text).size(11.5).color(theme::muted()));
     ui.add_space(1.0);
 }
 
@@ -55,7 +58,7 @@ pub fn hairline(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().line_segment(
         [rect.left_center(), rect.right_center()],
-        Stroke::new(1.0_f32, theme::LINE),
+        Stroke::new(1.0_f32, theme::line()),
     );
 }
 
@@ -72,7 +75,7 @@ pub fn segmented<T: PartialEq + Copy>(
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     ui.painter()
-        .rect_filled(rect, Rounding::same(10.0), theme::INK);
+        .rect_filled(rect, Rounding::same(10.0), theme::ink());
 
     let n = options.len().max(1) as f32;
     let seg_w = width / n;
@@ -100,27 +103,28 @@ pub fn segmented<T: PartialEq + Copy>(
             ui.painter().rect(
                 seg,
                 Rounding::same(8.0),
-                theme::CARD_HOVER,
-                Stroke::new(1.0_f32, theme::LINE),
+                theme::card_hover(),
+                Stroke::new(1.0_f32, theme::line()),
             );
         } else if hover > 0.01 {
             ui.painter().rect_filled(
                 seg,
                 Rounding::same(8.0),
-                theme::CARD_HOVER.gamma_multiply(0.35 * hover),
+                theme::card_hover().gamma_multiply(0.35 * hover),
             );
         }
         let color = if !enabled {
-            theme::DIM
+            theme::dim()
         } else if selected {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::MUTED
+            theme::muted()
         };
+        let label = crate::i18n::tr(label);
         ui.painter().text(
             seg.center(),
             Align2::CENTER_CENTER,
-            *label,
+            label,
             FontId::proportional(12.5),
             color,
         );
@@ -143,7 +147,7 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
     }
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let track = lerp_color(theme::LINE, theme::TEAL, t);
+    let track = lerp_color(theme::line(), theme::teal(), t);
     let track = if enabled {
         track
     } else {
@@ -152,11 +156,8 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     ui.painter()
         .rect_filled(rect, Rounding::same(rect.height() / 2.0), track);
     let x = rect.left() + 13.0 + (rect.width() - 26.0) * t;
-    ui.painter().circle_filled(
-        egui::pos2(x, rect.center().y),
-        9.0,
-        if enabled { theme::TEXT } else { theme::MUTED },
-    );
+    ui.painter()
+        .circle_filled(egui::pos2(x, rect.center().y), 9.0, Color32::WHITE);
     resp
 }
 
@@ -189,9 +190,9 @@ pub fn record_button(ui: &mut egui::Ui, recording: bool, enabled: bool) -> egui:
 
     let base = 34.0 + 2.5 * hover - 2.0 * pressed;
     let accent = if enabled {
-        theme::REC
+        theme::rec()
     } else {
-        theme::REC.gamma_multiply(0.3)
+        theme::rec().gamma_multiply(0.3)
     };
     let painter = ui.painter();
     let ring_alpha = if recording {
@@ -202,12 +203,12 @@ pub fn record_button(ui: &mut egui::Ui, recording: bool, enabled: bool) -> egui:
     painter.circle_stroke(
         center,
         base + 9.0,
-        Stroke::new(1.25_f32, theme::REC.gamma_multiply(ring_alpha)),
+        Stroke::new(1.25_f32, theme::rec().gamma_multiply(ring_alpha)),
     );
     painter.circle_stroke(
         center,
         base + 4.0,
-        Stroke::new(1.0_f32, theme::REC.gamma_multiply(ring_alpha * 0.6)),
+        Stroke::new(1.0_f32, theme::rec().gamma_multiply(ring_alpha * 0.6)),
     );
     painter.circle_filled(center, base, accent);
     if recording {
@@ -226,10 +227,11 @@ pub fn record_button(ui: &mut egui::Ui, recording: bool, enabled: bool) -> egui:
 /// Botón secundario con contorno.
 pub fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     let enabled = enabled && ui.is_enabled();
-    let color = if enabled { theme::TEXT } else { theme::DIM };
+    let color = if enabled { theme::text() } else { theme::dim() };
+    let label = crate::i18n::tr(label);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), color);
+        .layout_no_wrap(label, FontId::proportional(12.5), color);
     let size = galley.size() + egui::vec2(24.0, 13.0);
     let (rect, resp) = ui.allocate_exact_size(
         size,
@@ -246,8 +248,8 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Resp
     painter.rect(
         rect,
         Rounding::same(9.0),
-        theme::CARD_HOVER.gamma_multiply(0.25 + 0.75 * hover),
-        Stroke::new(1.0_f32, theme::LINE),
+        theme::card_hover().gamma_multiply(0.25 + 0.75 * hover),
+        Stroke::new(1.0_f32, theme::line()),
     );
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
     resp
@@ -256,10 +258,11 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Resp
 /// Botón sólido con acento (para acciones confirmadas).
 pub fn accent_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     let enabled = enabled && ui.is_enabled();
-    let text_color = if enabled { theme::INK } else { theme::DIM };
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), text_color);
+    let text_color = if enabled { theme::ink() } else { theme::dim() };
+    let label = crate::i18n::tr(label);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, FontId::proportional(12.5), text_color);
     let size = galley.size() + egui::vec2(26.0, 13.0);
     let sense = if enabled {
         Sense::click()
@@ -271,9 +274,9 @@ pub fn accent_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Res
         .ctx()
         .animate_bool_with_time(resp.id, resp.hovered() && enabled, 0.1);
     let fill = if enabled {
-        lerp_color(theme::TEAL, theme::TEXT, 0.18 * hover)
+        lerp_color(theme::teal(), theme::text(), 0.18 * hover)
     } else {
-        theme::LINE
+        theme::line()
     };
     ui.painter().rect_filled(rect, Rounding::same(9.0), fill);
     ui.painter()
@@ -289,15 +292,15 @@ pub fn gear_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
     let center = rect.center();
     let color = if active {
-        theme::TEAL
+        theme::teal()
     } else {
-        lerp_color(theme::MUTED, theme::TEXT, hover)
+        lerp_color(theme::muted(), theme::text(), hover)
     };
     let painter = ui.painter();
     painter.circle_filled(
         center,
         15.0,
-        theme::CARD_HOVER.gamma_multiply(0.25 + 0.75 * hover),
+        theme::card_hover().gamma_multiply(0.25 + 0.75 * hover),
     );
     for i in 0..8 {
         let angle = i as f32 * std::f32::consts::TAU / 8.0;
@@ -327,14 +330,14 @@ pub fn level_meter(ui: &mut egui::Ui, level: f32) {
         let lit = level > threshold;
         let color = if lit {
             if threshold > 0.82 {
-                theme::REC
+                theme::rec()
             } else if threshold > 0.55 {
-                theme::AMBER
+                theme::amber()
             } else {
-                theme::TEAL
+                theme::teal()
             }
         } else {
-            theme::LINE.gamma_multiply(0.6)
+            theme::line().gamma_multiply(0.6)
         };
         ui.painter().rect_filled(bar, Rounding::same(1.5), color);
     }

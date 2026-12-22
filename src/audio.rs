@@ -1,5 +1,5 @@
 //! Captura del audio del sistema mediante WASAPI en modo loopback
-//! (lo que se reproduce por los altavoces, sin micrófono).
+//! (lo que se reproduce por los altavoces) y, opcionalmente, del micrófono.
 //!
 //! Se pide a Windows el formato que el encoder espera (48 kHz, estéreo,
 //! PCM 16 bits) y su conversión automática se encarga del resto.
@@ -12,21 +12,31 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
+use wasapi::{
+    AudioCaptureClient, AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode,
+    WaveFormat, initialize_mta,
+};
 
-use crate::recorder::Shared;
+use crate::{diagnostics::diag, recorder::Shared};
 
 const SAMPLE_RATE: u64 = 48_000;
 const CHANNELS: usize = 2;
 const BYTES_PER_FRAME: usize = CHANNELS * 2; // PCM entrelazado de 16 bits
 const CHUNK_FRAMES: usize = 480; // 10 ms
 const CHUNK_BYTES: usize = CHUNK_FRAMES * BYTES_PER_FRAME;
+/// Tope de la cola del micrófono para no crecer sin límite si hay desfase.
+const MIC_QUEUE_LIMIT: usize = SAMPLE_RATE as usize * BYTES_PER_FRAME;
 
-pub fn spawn(shared: Arc<Shared>, device_name: Option<String>) -> Result<JoinHandle<()>> {
+pub fn spawn(
+    shared: Arc<Shared>,
+    device_name: Option<String>,
+    microphone: bool,
+) -> Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("grabador-audio".into())
         .spawn(move || {
-            if let Err(e) = run(shared.clone(), device_name) {
+            if let Err(e) = run(shared.clone(), device_name, microphone) {
+                diag!("Audio del sistema: {e:#}");
                 shared.set_error(format!("Audio del sistema: {e:#}"));
             }
         })
@@ -53,7 +63,18 @@ pub fn list_render_devices() -> Vec<String> {
     names
 }
 
-fn run(shared: Arc<Shared>, device_name: Option<String>) -> Result<()> {
+fn stream_format() -> WaveFormat {
+    WaveFormat::new(
+        16,
+        16,
+        SampleType::Int,
+        SAMPLE_RATE as usize,
+        CHANNELS,
+        None,
+    )
+}
+
+fn run(shared: Arc<Shared>, device_name: Option<String>, microphone: bool) -> Result<()> {
     initialize_mta().ok().map_err(|e| anyhow!("COM: {e}"))?;
 
     let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("{e}"))?;
@@ -70,14 +91,7 @@ fn run(shared: Arc<Shared>, device_name: Option<String>) -> Result<()> {
     };
     let mut client = device.get_iaudioclient().map_err(|e| anyhow!("{e}"))?;
 
-    let format = WaveFormat::new(
-        16,
-        16,
-        SampleType::Int,
-        SAMPLE_RATE as usize,
-        CHANNELS,
-        None,
-    );
+    let format = stream_format();
     let (_, min_period) = client.get_device_period().map_err(|e| anyhow!("{e}"))?;
 
     client
@@ -99,14 +113,44 @@ fn run(shared: Arc<Shared>, device_name: Option<String>) -> Result<()> {
         .start_stream()
         .map_err(|e| anyhow!("no se pudo iniciar la captura: {e}"))?;
 
-    let started = Instant::now();
+    // Micrófono opcional: si falla, se graba igualmente el audio del sistema.
+    let mut mic = if microphone {
+        match open_microphone() {
+            Ok((mic_client, mic_capture)) => {
+                diag!("Micrófono abierto para mezclar en la grabación");
+                Some((mic_client, mic_capture))
+            }
+            Err(error) => {
+                diag!("Micrófono no disponible: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let mut queue: VecDeque<u8> = VecDeque::with_capacity(1 << 20);
+    let mut mic_queue: VecDeque<u8> = VecDeque::with_capacity(1 << 20);
     let mut sent_frames: u64 = 0;
     let mut chunk = Vec::with_capacity(CHUNK_BYTES);
     let mut gained = Vec::with_capacity(CHUNK_BYTES);
     let mut last_data = Instant::now();
+    let mut was_paused = false;
 
     while !shared.stop.load(Ordering::Relaxed) {
+        let paused = shared.is_paused();
+        if paused != was_paused {
+            if paused {
+                diag!("Grabación en pausa");
+            } else {
+                diag!("Grabación reanudada");
+                // Tras la pausa no rellenamos silencio de inmediato: damos
+                // margen a que lleguen los paquetes reales de WASAPI.
+                last_data = Instant::now();
+            }
+            was_paused = paused;
+        }
+
         // `read_from_device_to_deque` consume un solo paquete; hay que vaciar
         // todos los disponibles o el búfer de WASAPI se desborda y pierde audio.
         let mut read_total = 0usize;
@@ -125,33 +169,106 @@ fn run(shared: Arc<Shared>, device_name: Option<String>) -> Result<()> {
         if read_total > 0 {
             last_data = Instant::now();
         }
-
-        while queue.len() >= CHUNK_BYTES {
-            chunk.clear();
-            chunk.extend(queue.drain(..CHUNK_BYTES));
-            apply_gain(&chunk, &mut gained, shared.audio_gain);
-            push_audio(&shared, &gained);
-            sent_frames += CHUNK_FRAMES as u64;
+        if let Some((_, mic_capture)) = &mut mic {
+            let _ = mic_capture.read_from_device_to_deque(&mut mic_queue);
+            if mic_queue.len() > MIC_QUEUE_LIMIT {
+                let excess = mic_queue.len() - MIC_QUEUE_LIMIT;
+                mic_queue.drain(..excess);
+            }
         }
 
-        // Relleno de silencio solo cuando de verdad no suena nada: así la
-        // pista conserva la línea de tiempo del video sin cortar el audio.
-        let elapsed_frames = started.elapsed().as_millis() as u64 * SAMPLE_RATE / 1000;
-        if last_data.elapsed() > Duration::from_millis(250) && elapsed_frames > sent_frames {
-            let pad_frames =
-                ((elapsed_frames - sent_frames) / CHUNK_FRAMES as u64) * CHUNK_FRAMES as u64;
-            if pad_frames > 0 {
-                let silence = vec![0u8; pad_frames as usize * BYTES_PER_FRAME];
-                push_audio(&shared, &silence);
-                sent_frames += pad_frames;
+        if paused {
+            // En pausa se descarta el sonido: ni el video ni el audio avanzan,
+            // así el MP4 no contiene el tiempo pausado.
+            queue.clear();
+            mic_queue.clear();
+        } else {
+            while queue.len() >= CHUNK_BYTES {
+                chunk.clear();
+                chunk.extend(queue.drain(..CHUNK_BYTES));
+                if mic.is_some() {
+                    mix_into(&mut chunk, &mut mic_queue);
+                }
+                apply_gain(&chunk, &mut gained, shared.audio_gain);
+                push_audio(&shared, &gained);
+                sent_frames += CHUNK_FRAMES as u64;
+            }
+
+            // Relleno de silencio solo cuando de verdad no suena nada: así la
+            // pista conserva la línea de tiempo del video sin cortar el audio.
+            // El micrófono sí se mezcla durante el silencio del sistema.
+            if last_data.elapsed() > Duration::from_millis(250) {
+                let mic_target = if mic.is_some() {
+                    Some(&mut mic_queue)
+                } else {
+                    None
+                };
+                pad_to_clock(&shared, &mut sent_frames, &mut gained, mic_target);
             }
         }
 
         thread::sleep(Duration::from_millis(5));
     }
 
+    // Relleno final: completa la pista de audio hasta el último instante.
+    if !shared.is_paused() {
+        pad_to_clock(&shared, &mut sent_frames, &mut gained, None);
+    }
+
     let _ = client.stop_stream();
+    if let Some((mic_client, _)) = &mic {
+        let _ = mic_client.stop_stream();
+    }
     Ok(())
+}
+
+/// Abre el micrófono predeterminado con el mismo formato que el encoder.
+fn open_microphone() -> Result<(AudioClient, AudioCaptureClient)> {
+    let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("{e}"))?;
+    let device = enumerator
+        .get_default_device(Direction::Capture)
+        .map_err(|e| anyhow!("no hay micrófono: {e}"))?;
+    let mut client = device.get_iaudioclient().map_err(|e| anyhow!("{e}"))?;
+    let (_, min_period) = client.get_device_period().map_err(|e| anyhow!("{e}"))?;
+    client
+        .initialize_client(
+            &stream_format(),
+            Direction::Capture,
+            StreamMode::PollingShared {
+                autoconvert: true,
+                buffer_duration_hns: min_period,
+            },
+            None,
+        )
+        .map_err(|e| anyhow!("no se pudo abrir el micrófono: {e}"))?;
+    let capture = client
+        .get_audiocaptureclient()
+        .map_err(|e| anyhow!("{e}"))?;
+    client
+        .start_stream()
+        .map_err(|e| anyhow!("no se pudo iniciar el micrófono: {e}"))?;
+    Ok((client, capture))
+}
+
+/// Escribe silencio (mezclando micrófono si se indica) hasta alcanzar el
+/// reloj activo de la grabación, en trozos de como mucho 10 ms.
+fn pad_to_clock(
+    shared: &Shared,
+    sent_frames: &mut u64,
+    gained: &mut Vec<u8>,
+    mut mic_queue: Option<&mut VecDeque<u8>>,
+) {
+    let elapsed_frames = shared.active_elapsed().as_millis() as u64 * SAMPLE_RATE / 1000;
+    while elapsed_frames > *sent_frames {
+        let frames = ((elapsed_frames - *sent_frames) as usize).min(CHUNK_FRAMES);
+        let mut silence = vec![0u8; frames * BYTES_PER_FRAME];
+        if let Some(mic) = mic_queue.as_deref_mut() {
+            mix_into(&mut silence, mic);
+        }
+        apply_gain(&silence, gained, shared.audio_gain);
+        push_audio(shared, gained);
+        *sent_frames += frames as u64;
+    }
 }
 
 fn apply_gain(input: &[u8], output: &mut Vec<u8>, gain: f32) {
@@ -161,6 +278,22 @@ fn apply_gain(input: &[u8], output: &mut Vec<u8>, gain: f32) {
         let value = i16::from_le_bytes([sample[0], sample[1]]);
         let scaled = (value as f32 * gain).clamp(-32768.0, 32767.0) as i16;
         output.extend_from_slice(&scaled.to_le_bytes());
+    }
+}
+
+/// Suma el micrófono sobre el audio del sistema con saturación.
+fn mix_into(samples: &mut [u8], extra: &mut VecDeque<u8>) {
+    for sample in samples.chunks_exact_mut(2) {
+        let base = i16::from_le_bytes([sample[0], sample[1]]) as i32;
+        let mic = if extra.len() >= 2 {
+            let low = extra.pop_front().unwrap_or(0);
+            let high = extra.pop_front().unwrap_or(0);
+            i16::from_le_bytes([low, high]) as i32
+        } else {
+            0
+        };
+        let mixed = (base + mic).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        sample.copy_from_slice(&mixed.to_le_bytes());
     }
 }
 
@@ -193,6 +326,20 @@ mod tests {
         assert!((a - 8192).abs() <= 1);
         assert_eq!(b, -16384);
     }
+
+    #[test]
+    fn mezcla_suma_con_saturacion() {
+        let mut base = Vec::new();
+        base.extend_from_slice(&10_000i16.to_le_bytes());
+        base.extend_from_slice(&(-30_000i16).to_le_bytes());
+        let mut mic = VecDeque::new();
+        mic.extend(20_000i16.to_le_bytes());
+        mic.extend((-20_000i16).to_le_bytes());
+        mix_into(&mut base, &mut mic);
+        assert_eq!(i16::from_le_bytes([base[0], base[1]]), 30_000);
+        assert_eq!(i16::from_le_bytes([base[2], base[3]]), i16::MIN);
+        assert!(mic.is_empty());
+    }
 }
 
 /// Comprobación rápida del loopback para el autodiagnóstico.
@@ -203,14 +350,7 @@ pub fn probe() -> Result<String> {
         .get_default_device(Direction::Render)
         .map_err(|e| anyhow!("no hay dispositivo de salida de audio: {e}"))?;
     let mut client = device.get_iaudioclient().map_err(|e| anyhow!("{e}"))?;
-    let format = WaveFormat::new(
-        16,
-        16,
-        SampleType::Int,
-        SAMPLE_RATE as usize,
-        CHANNELS,
-        None,
-    );
+    let format = stream_format();
     let (_, min_period) = client.get_device_period().map_err(|e| anyhow!("{e}"))?;
     client
         .initialize_client(

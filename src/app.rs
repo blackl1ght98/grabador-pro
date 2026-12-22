@@ -10,28 +10,31 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Rect, RichText, Rounding, Sense, Stroke,
-};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Rect, Rounding, Sense, Stroke};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use windows_capture::monitor::Monitor;
 use windows_sys::Win32::{
     Foundation::{BOOL, HWND, LPARAM, TRUE},
     UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowW, GetWindowTextW, GetWindowThreadProcessId,
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        EnumWindows, FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, SW_HIDE,
+        SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     },
 };
 
 use crate::{
     config::{Config, Shortcut},
-    recorder::{Recorder, RecorderConfig, Region, Shared},
+    i18n,
+    recorder::{Recorder, RecorderConfig, Region, Shared, WindowTarget},
     screenshot, theme,
     updater::{self, Release},
     widgets,
 };
 
 const COUNTDOWN: Duration = Duration::from_secs(3);
+
+/// Texto sobre fondos oscuros fijos (chips y avisos encima del video).
+const OVERLAY_TEXT: Color32 = Color32::from_rgb(0xEA, 0xF0, 0xF8);
+const OVERLAY_MUTED: Color32 = Color32::from_rgb(0x8D, 0x9E, 0xB2);
 
 /// Título (invisible) de la ventana flotante del HUD; se usa para localizarla
 /// con Win32 y excluirla de la captura.
@@ -64,6 +67,9 @@ pub struct App {
     screenshot_shortcut: Shortcut,
     capturing_screenshot_shortcut: bool,
     screenshot_hotkey: Option<HotKey>,
+    pause_shortcut: Shortcut,
+    capturing_pause_shortcut: bool,
+    pause_hotkey: Option<HotKey>,
     screenshot_job: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_current: Option<HotKey>,
@@ -74,6 +80,11 @@ pub struct App {
     audio_device: Option<String>,
     audio_devices: Vec<String>,
     audio_gain: f32,
+    capture_microphone: bool,
+    /// Ventana elegida como fuente de captura (alternativa a pantalla/zona).
+    window_target: Option<WindowTarget>,
+    window_list: Vec<WindowEntry>,
+    last_window_refresh: Instant,
     history: Vec<RecordingInfo>,
     last_history_refresh: Instant,
     window_geometry_saved: Instant,
@@ -89,6 +100,18 @@ pub struct App {
     minimized_while_recording: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
+    light_theme: bool,
+    language: crate::i18n::Lang,
+    autostart: bool,
+    minimize_to_tray: bool,
+    hidden_to_tray: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ShortcutTarget {
+    Main,
+    Screenshot,
+    Pause,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +134,13 @@ struct MonitorInfo {
     name: String,
     width: u32,
     height: u32,
+}
+
+/// Ventana capturable mostrada en el selector.
+#[derive(Clone, PartialEq, Eq)]
+struct WindowEntry {
+    hwnd: isize,
+    title: String,
 }
 
 impl MonitorInfo {
@@ -158,14 +188,22 @@ impl SelectorState {
 
 /// Estado compartido del HUD flotante de grabación.
 struct HudShared {
-    started: Instant,
-    region: Option<Region>,
+    shared: Arc<Shared>,
     finishing: AtomicBool,
     stop_requested: AtomicBool,
+    pause_requested: AtomicBool,
     excluded: AtomicBool,
+    stop_label: String,
 }
 
 type HudState = Arc<HudShared>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AreaMode {
+    Screen,
+    Region,
+    Window,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quality {
@@ -229,6 +267,7 @@ enum Action {
     Start,
     CancelCountdown,
     Stop,
+    TogglePause,
     NewRecording,
     OpenFolder(PathBuf),
     StartRegionPicker,
@@ -253,10 +292,13 @@ enum UpdateEvent {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::setup(&cc.egui_ctx);
         let config = Config::load();
+        crate::i18n::set(crate::i18n::Lang::from_code(&config.language));
+        theme::set_light(config.light_theme);
+        theme::setup(&cc.egui_ctx);
         let window_pos = config.window_pos;
         let window_size = config.window_size;
+        let window_title = config.window_title.clone();
         let (hotkey_manager, hotkey_rx) = setup_hotkey_channel(&cc.egui_ctx);
         let mut app = Self {
             monitors: enumerate_monitors(),
@@ -290,6 +332,9 @@ impl App {
             screenshot_shortcut: config.screenshot_shortcut,
             capturing_screenshot_shortcut: false,
             screenshot_hotkey: None,
+            pause_shortcut: config.pause_shortcut,
+            capturing_pause_shortcut: false,
+            pause_hotkey: None,
             screenshot_job: None,
             hotkey_manager,
             hotkey_current: None,
@@ -300,6 +345,12 @@ impl App {
             audio_device: config.audio_device,
             audio_devices: crate::audio::list_render_devices(),
             audio_gain: config.audio_gain,
+            capture_microphone: config.capture_microphone,
+            window_target: None,
+            window_list: Vec::new(),
+            last_window_refresh: Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(Instant::now),
             history: Vec::new(),
             last_history_refresh: Instant::now()
                 .checked_sub(Duration::from_secs(60))
@@ -314,7 +365,18 @@ impl App {
             minimized_while_recording: false,
             settings_open: false,
             settings_tab: SettingsTab::General,
+            light_theme: config.light_theme,
+            language: crate::i18n::Lang::from_code(&config.language),
+            autostart: config.autostart,
+            minimize_to_tray: config.minimize_to_tray,
+            hidden_to_tray: false,
         };
+        if let Some(title) = window_title {
+            app.window_target = find_window_by_title(&title);
+        }
+        app.autostart = crate::autostart::is_enabled();
+        crate::tray::start();
+        crate::tray::set_enabled(app.minimize_to_tray);
         app.register_shortcut();
         app
     }
@@ -336,6 +398,16 @@ impl App {
             audio_gain: self.audio_gain,
             window_pos: self.window_pos,
             window_size: self.window_size,
+            pause_shortcut: self.pause_shortcut,
+            capture_microphone: self.capture_microphone,
+            window_title: self
+                .window_target
+                .as_ref()
+                .map(|target| target.title.clone()),
+            language: self.language.code().to_owned(),
+            light_theme: self.light_theme,
+            autostart: self.autostart,
+            minimize_to_tray: self.minimize_to_tray,
         }
         .save();
     }
@@ -344,14 +416,18 @@ impl App {
     fn register_shortcut(&mut self) {
         if let Some(manager) = &self.hotkey_manager {
             if let Some(current) = &self.hotkey_current {
-                let _ = manager.unregister(current.clone());
+                let _ = manager.unregister(*current);
             }
             if let Some(current) = &self.screenshot_hotkey {
-                let _ = manager.unregister(current.clone());
+                let _ = manager.unregister(*current);
+            }
+            if let Some(current) = &self.pause_hotkey {
+                let _ = manager.unregister(*current);
             }
         }
         self.hotkey_current = None;
         self.screenshot_hotkey = None;
+        self.pause_hotkey = None;
 
         let Some(manager) = &self.hotkey_manager else {
             self.hotkey_status = "Atajos globales no disponibles en este sistema".to_owned();
@@ -362,7 +438,7 @@ impl App {
         let hotkey = HotKey::new(Some(self.shortcut.modifiers), self.shortcut.code);
         match manager.register(hotkey) {
             Ok(()) => self.hotkey_current = Some(hotkey),
-            Err(_) => problems.push(format!("{} ocupado", self.shortcut.label())),
+            Err(_) => problems.push(i18n::tr_args("{} ocupado", &[&self.shortcut.label()])),
         }
         let screenshot = HotKey::new(
             Some(self.screenshot_shortcut.modifiers),
@@ -370,12 +446,23 @@ impl App {
         );
         match manager.register(screenshot) {
             Ok(()) => self.screenshot_hotkey = Some(screenshot),
-            Err(_) => problems.push(format!("{} ocupado", self.screenshot_shortcut.label())),
+            Err(_) => problems.push(i18n::tr_args(
+                "{} ocupado",
+                &[&self.screenshot_shortcut.label()],
+            )),
+        }
+        let pause = HotKey::new(
+            Some(self.pause_shortcut.modifiers),
+            self.pause_shortcut.code,
+        );
+        match manager.register(pause) {
+            Ok(()) => self.pause_hotkey = Some(pause),
+            Err(_) => problems.push(i18n::tr_args("{} ocupado", &[&self.pause_shortcut.label()])),
         }
         self.hotkey_status = if problems.is_empty() {
             String::new()
         } else {
-            format!("Atajos no registrados: {}", problems.join(", "))
+            i18n::tr_args("Atajos no registrados: {}", &[&problems.join(", ")])
         };
     }
 
@@ -476,7 +563,12 @@ impl App {
             bitrate: self.effective_bitrate(),
             capture_audio: self.capture_audio,
             output_path: path,
-            region: self.region,
+            region: if self.window_target.is_some() {
+                None
+            } else {
+                self.region
+            },
+            window: self.window_target.clone(),
             screenshot_mode: false,
             max_duration: if self.max_minutes > 0 {
                 Some(Duration::from_secs(self.max_minutes as u64 * 60))
@@ -490,6 +582,7 @@ impl App {
             },
             audio_device: self.audio_device.clone(),
             audio_gain: self.audio_gain,
+            capture_microphone: self.capture_microphone,
         };
         match Recorder::start(config) {
             Ok(recorder) => {
@@ -499,11 +592,12 @@ impl App {
                 self.fps_window_frames = 0;
                 self.measured_fps = 0.0;
                 self.hud = Some(Arc::new(HudShared {
-                    started: Instant::now(),
-                    region: self.region,
+                    shared: recorder.shared().clone(),
                     finishing: AtomicBool::new(false),
                     stop_requested: AtomicBool::new(false),
+                    pause_requested: AtomicBool::new(false),
                     excluded: AtomicBool::new(false),
+                    stop_label: self.shortcut.label(),
                 }));
                 self.phase = Phase::Recording {
                     recorder,
@@ -514,6 +608,17 @@ impl App {
                 self.phase = Phase::Failed {
                     message: format!("{e:#}"),
                 }
+            }
+        }
+    }
+
+    /// Pausa o reanuda la grabación en curso.
+    fn toggle_pause(&mut self) {
+        if let Phase::Recording { recorder, .. } = &self.phase {
+            if recorder.shared().is_paused() {
+                recorder.shared().request_resume();
+            } else {
+                recorder.shared().request_pause();
             }
         }
     }
@@ -550,11 +655,13 @@ impl App {
             capture_audio: false,
             output_path: std::env::temp_dir().join("grabador-captura.mp4"),
             region: None,
+            window: None,
             screenshot_mode: true,
             max_duration: None,
             max_bytes: None,
             audio_device: None,
             audio_gain: 1.0,
+            capture_microphone: false,
         };
         match Recorder::start(config) {
             Ok(session) => {
@@ -635,6 +742,7 @@ impl App {
                 || self.screenshot_session.is_some()
                 || self.capturing_shortcut
                 || self.capturing_screenshot_shortcut
+                || self.capturing_pause_shortcut
             {
                 continue;
             }
@@ -644,6 +752,14 @@ impl App {
                 .is_some_and(|hotkey| hotkey.id() == event.id)
             {
                 self.capture_screenshot();
+                continue;
+            }
+            if self
+                .pause_hotkey
+                .as_ref()
+                .is_some_and(|hotkey| hotkey.id() == event.id)
+            {
+                self.toggle_pause();
                 continue;
             }
             // Alt+3 (o el atajo configurado): graba si está libre, detiene si graba.
@@ -682,6 +798,7 @@ impl App {
             }
             Some(Action::CancelCountdown) => self.phase = Phase::Idle,
             Some(Action::Stop) => self.stop_recording(),
+            Some(Action::TogglePause) => self.toggle_pause(),
             Some(Action::NewRecording) => {
                 self.preview_texture = None;
                 self.level_smooth = 0.0;
@@ -736,7 +853,7 @@ impl App {
                 }
             }
         }
-        items.sort_by(|a, b| b.modified.cmp(&a.modified));
+        items.sort_by_key(|item| std::cmp::Reverse(item.modified));
         items.truncate(12);
         self.history = items;
     }
@@ -748,11 +865,15 @@ impl App {
         if let Ok(result) = receiver.try_recv() {
             self.screenshot_job = None;
             let message = match result {
-                Ok(path) => format!(
-                    "Captura guardada: {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(error) => format!("No se pudo guardar la captura: {error}"),
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    i18n::tr_args("Captura guardada: {}", &[&name])
+                }
+                Err(error) => i18n::tr_args("No se pudo guardar la captura: {}", &[error.as_str()]),
             };
             self.notice = Some((message, Instant::now()));
         }
@@ -790,9 +911,9 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(message.as_str())
+                i18n::rich_text(message.as_str())
                     .size(11.5)
-                    .color(theme::TEAL),
+                    .color(theme::teal()),
             );
         });
     }
@@ -902,25 +1023,53 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+
+        self.update_tray();
+    }
+
+    /// Oculta la ventana en la bandeja al minimizar, si está activado.
+    fn update_tray(&mut self) {
+        if !self.minimize_to_tray {
+            return;
+        }
+        let Some(hwnd) = main_window_hwnd() else {
+            return;
+        };
+        let iconic = unsafe { IsIconic(hwnd) } != 0;
+        if self.hidden_to_tray {
+            // Restaurada desde el menú de la bandeja.
+            if !iconic {
+                self.hidden_to_tray = false;
+            }
+            return;
+        }
+        let busy = matches!(
+            self.phase,
+            Phase::Countdown { .. } | Phase::Recording { .. } | Phase::Finalizing { .. }
+        ) || self.selector.is_some()
+            || self.screenshot_session.is_some();
+        if iconic && !busy {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+            self.hidden_to_tray = true;
+        }
     }
 
     fn sync_title(&mut self, ctx: &egui::Context) {
         let title: String = if self.screenshot_session.is_some() || self.selector.is_some() {
             let stage = match self.selector.as_ref().map(|selector| selector.stage) {
-                Some(OverlayStage::Countdown { .. }) => "Cuenta atrás",
-                _ => "Seleccionando zona",
+                Some(OverlayStage::Countdown { .. }) => i18n::t("Cuenta atrás"),
+                _ => i18n::t("Seleccionando zona"),
             };
             format!("Grabador Pro · {stage}")
         } else {
             match &self.phase {
-                Phase::Idle => "Grabador Pro",
-                Phase::Countdown { .. } => "Grabador Pro · Cuenta atrás",
-                Phase::Recording { .. } => "Grabador Pro · Grabando",
-                Phase::Finalizing { .. } => "Grabador Pro · Procesando",
-                Phase::Saved { .. } => "Grabador Pro · Guardado",
-                Phase::Failed { .. } => "Grabador Pro · Error",
+                Phase::Idle => "Grabador Pro".to_owned(),
+                Phase::Countdown { .. } => format!("Grabador Pro · {}", i18n::t("Cuenta atrás")),
+                Phase::Recording { .. } => format!("Grabador Pro · {}", i18n::t("Grabando")),
+                Phase::Finalizing { .. } => format!("Grabador Pro · {}", i18n::t("Procesando")),
+                Phase::Saved { .. } => format!("Grabador Pro · {}", i18n::t("Guardado")),
+                Phase::Failed { .. } => format!("Grabador Pro · {}", i18n::t("Error")),
             }
-            .to_owned()
         };
         if self.last_title != title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1022,7 +1171,7 @@ impl App {
                         selection,
                         Rounding::same(2.0),
                         Color32::TRANSPARENT,
-                        Stroke::new(1.5_f32, theme::TEAL),
+                        Stroke::new(1.5_f32, theme::teal()),
                     );
                     if let Some(region) = overlay.pending {
                         let (anchor, align) = if selection.top() > screen.top() + 48.0 {
@@ -1060,9 +1209,9 @@ impl App {
                         painter.text(
                             hint.center(),
                             Align2::CENTER_CENTER,
-                            "Arrastra para elegir la zona · Esc para cancelar",
+                            i18n::t("Arrastra para elegir la zona · Esc para cancelar"),
                             FontId::proportional(13.0),
-                            theme::TEXT,
+                            OVERLAY_TEXT,
                         );
                     }
                     OverlayStage::Countdown { started, .. } => {
@@ -1078,14 +1227,14 @@ impl App {
                             Align2::CENTER_CENTER,
                             number.to_string(),
                             FontId::monospace(120.0),
-                            theme::TEXT,
+                            OVERLAY_TEXT,
                         );
                         painter.text(
                             screen.center() + egui::vec2(0.0, 58.0),
                             Align2::CENTER_CENTER,
-                            "La grabación comienza · Esc para cancelar",
+                            i18n::t("La grabación comienza · Esc para cancelar"),
                             FontId::proportional(13.0),
-                            theme::MUTED,
+                            OVERLAY_MUTED,
                         );
                     }
                 }
@@ -1121,7 +1270,7 @@ impl App {
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
-        let size = egui::vec2(330.0, 58.0);
+        let size = egui::vec2(360.0, 58.0);
         let builder = egui::ViewportBuilder::default()
             .with_title(HUD_TITLE)
             .with_decorations(false)
@@ -1140,6 +1289,9 @@ impl App {
             builder,
             move |ctx, _class| Self::hud_ui(ctx, &callback_hud),
         );
+        if hud.pause_requested.swap(false, Ordering::Relaxed) {
+            self.toggle_pause();
+        }
         if hud.stop_requested.swap(false, Ordering::Relaxed) {
             self.stop_recording();
         }
@@ -1148,12 +1300,14 @@ impl App {
     /// Dibuja el HUD; se ejecuta dentro de su viewport diferido.
     fn hud_ui(ctx: &egui::Context, hud: &HudState) {
         let finishing = hud.finishing.load(Ordering::Relaxed);
-        let elapsed = hud.started.elapsed();
-        let region = hud.region;
+        let shared = &hud.shared;
+        let elapsed = shared.active_elapsed();
+        let paused = shared.is_paused();
+        let region = shared.region;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .inner_margin(egui::Margin::symmetric(16.0, 11.0)),
             )
             .show(ctx, |ui| {
@@ -1161,30 +1315,41 @@ impl App {
                     let (dot_rect, _) =
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
                     let time = ui.input(|i| i.time) as f32;
-                    let pulse = ((time * 2.5).sin() * 0.5 + 0.5) as f32;
-                    if finishing {
+                    let pulse = (time * 2.5).sin() * 0.5 + 0.5;
+                    if finishing || paused {
                         ui.painter()
-                            .circle_filled(dot_rect.center(), 5.0, theme::AMBER);
+                            .circle_filled(dot_rect.center(), 5.0, theme::amber());
                     } else {
                         ui.painter().circle_filled(
                             dot_rect.center(),
                             5.0,
-                            theme::REC.gamma_multiply(0.55 + 0.45 * pulse),
+                            theme::rec().gamma_multiply(0.55 + 0.45 * pulse),
                         );
                     }
                     if finishing {
-                        ui.label(RichText::new("Procesando…").size(14.0).color(theme::TEXT));
+                        ui.label(
+                            i18n::rich_text("Procesando…")
+                                .size(14.0)
+                                .color(theme::text()),
+                        );
                     } else {
                         ui.label(
-                            RichText::new(fmt_time(elapsed))
+                            i18n::rich_text(fmt_time(elapsed))
                                 .font(FontId::monospace(22.0))
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
+                        if paused {
+                            ui.label(
+                                i18n::rich_text("PAUSA")
+                                    .font(FontId::monospace(10.5))
+                                    .color(theme::amber()),
+                            );
+                        }
                         if let Some(region) = region {
                             ui.label(
-                                RichText::new(format!("{}×{}", region.width, region.height))
+                                i18n::rich_text(format!("{}×{}", region.width, region.height))
                                     .size(10.5)
-                                    .color(theme::DIM),
+                                    .color(theme::dim()),
                             );
                         }
                     }
@@ -1194,8 +1359,12 @@ impl App {
                                 hud.stop_requested.store(true, Ordering::Relaxed);
                             }
                             ui.add_space(2.0);
+                            if hud_pause_button(ui, paused).clicked() {
+                                hud.pause_requested.store(true, Ordering::Relaxed);
+                            }
+                            ui.add_space(2.0);
                         }
-                        hud_keycap(ui, "Alt+3");
+                        hud_keycap(ui, &hud.stop_label);
                     });
                 });
             });
@@ -1211,11 +1380,11 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
             let center = rect.center();
-            ui.painter().circle_filled(center, 9.0, theme::REC);
-            ui.painter().circle_filled(center, 3.6, theme::TEXT);
+            ui.painter().circle_filled(center, 9.0, theme::rec());
+            ui.painter().circle_filled(center, 3.6, theme::text());
             ui.add_space(4.0);
-            ui.label(RichText::new("Grabador").size(20.0).color(theme::TEXT));
-            ui.label(RichText::new("Pro").size(20.0).color(theme::MUTED));
+            ui.label(i18n::rich_text("Grabador").size(20.0).color(theme::text()));
+            ui.label(i18n::rich_text("Pro").size(20.0).color(theme::muted()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::gear_button(ui, self.settings_open).clicked() {
                     *action = Some(Action::OpenSettings);
@@ -1228,18 +1397,18 @@ impl App {
 
     fn status_pill(&self, ui: &mut egui::Ui) {
         let (label, color) = if self.selector.is_some() || self.screenshot_session.is_some() {
-            ("Seleccionando zona", theme::TEAL)
+            ("Seleccionando zona", theme::teal())
         } else {
             match &self.phase {
-                Phase::Idle => ("Listo", theme::TEAL),
-                Phase::Countdown { .. } => ("Cuenta atrás", theme::AMBER),
-                Phase::Recording { .. } => ("Grabando", theme::REC),
-                Phase::Finalizing { .. } => ("Procesando", theme::AMBER),
-                Phase::Saved { .. } => ("Guardado", theme::TEAL),
-                Phase::Failed { .. } => ("Error", theme::REC),
+                Phase::Idle => ("Listo", theme::teal()),
+                Phase::Countdown { .. } => ("Cuenta atrás", theme::amber()),
+                Phase::Recording { .. } => ("Grabando", theme::rec()),
+                Phase::Finalizing { .. } => ("Procesando", theme::amber()),
+                Phase::Saved { .. } => ("Guardado", theme::teal()),
+                Phase::Failed { .. } => ("Error", theme::rec()),
             }
         };
-        widgets::pill(ui, label, theme::TEXT, Some(color));
+        widgets::pill(ui, label, theme::text(), Some(color));
     }
 
     /// Zona inicial (centrada) para escribir coordenadas sin arrastrar.
@@ -1252,12 +1421,106 @@ impl App {
         let width = 640.min(screen_width.saturating_sub(2)) & !1;
         let height = 480.min(screen_height.saturating_sub(2)) & !1;
         Region {
-            x: (screen_width - width) / 2 & !1,
-            y: (screen_height - height) / 2 & !1,
+            x: ((screen_width - width) / 2) & !1,
+            y: ((screen_height - height) / 2) & !1,
             width,
             height,
         }
         .clamp_to(screen_width, screen_height)
+    }
+
+    /// Modo de captura actual: pantalla completa, zona o ventana.
+    fn area_mode(&self) -> AreaMode {
+        if self.window_target.is_some() {
+            AreaMode::Window
+        } else if self.region.is_some()
+            || self.selector.is_some()
+            || self.screenshot_session.is_some()
+        {
+            AreaMode::Region
+        } else {
+            AreaMode::Screen
+        }
+    }
+
+    /// Reenumera las ventanas capturables (como mucho cada 2 s).
+    fn refresh_windows(&mut self) {
+        if self.last_window_refresh.elapsed() < Duration::from_secs(2)
+            && !self.window_list.is_empty()
+        {
+            return;
+        }
+        self.last_window_refresh = Instant::now();
+        let own_pid = std::process::id();
+        let mut list: Vec<WindowEntry> = Vec::new();
+        if let Ok(windows) = windows_capture::window::Window::enumerate() {
+            for window in windows {
+                let Ok(title) = window.title() else {
+                    continue;
+                };
+                if title.is_empty() || title == HUD_TITLE || title.starts_with("Grabador Pro") {
+                    continue;
+                }
+                if window.process_id().is_ok_and(|pid| pid == own_pid) {
+                    continue;
+                }
+                if list.iter().any(|entry| entry.title == title) {
+                    continue;
+                }
+                list.push(WindowEntry {
+                    hwnd: window.as_raw_hwnd() as isize,
+                    title,
+                });
+            }
+        }
+        list.sort_by_key(|entry| entry.title.to_lowercase());
+        self.window_list = list;
+    }
+
+    fn window_selector(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            widgets::field_label(ui, "Ventana a capturar");
+            if widgets::ghost_button(ui, "Actualizar lista", true).clicked() {
+                self.last_window_refresh = Instant::now()
+                    .checked_sub(Duration::from_secs(60))
+                    .unwrap_or_else(Instant::now);
+            }
+        });
+        self.refresh_windows();
+        let selected = self
+            .window_target
+            .as_ref()
+            .map(|target| target.title.clone())
+            .unwrap_or_else(|| i18n::t("Elige una ventana…").to_owned());
+        let mut clicked: Option<WindowEntry> = None;
+        egui::ComboBox::from_id_salt("selector-ventana")
+            .width(ui.available_width() - 4.0)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if self.window_list.is_empty() {
+                    ui.label(
+                        i18n::rich_text("No hay ventanas disponibles.")
+                            .size(11.0)
+                            .color(theme::dim()),
+                    );
+                }
+                for entry in &self.window_list {
+                    let chosen = self
+                        .window_target
+                        .as_ref()
+                        .is_some_and(|target| target.hwnd == entry.hwnd);
+                    if ui.selectable_label(chosen, &entry.title).clicked() {
+                        clicked = Some(entry.clone());
+                    }
+                }
+            });
+        if let Some(entry) = clicked {
+            self.window_target = Some(WindowTarget {
+                hwnd: entry.hwnd,
+                title: entry.title,
+            });
+            self.save_config();
+        }
     }
 
     /// Opciones de captura, ahora en el panel principal (fuera de Ajustes).
@@ -1270,13 +1533,13 @@ impl App {
 
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Captura").size(14.0).color(theme::TEXT));
+                ui.label(i18n::rich_text("Captura").size(14.0).color(theme::text()));
                 if locked {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("bloqueado al grabar")
+                            i18n::rich_text("bloqueado al grabar")
                                 .size(11.0)
-                                .color(theme::AMBER),
+                                .color(theme::amber()),
                         );
                     });
                 }
@@ -1296,7 +1559,7 @@ impl App {
                                 self.monitors
                                     .get(self.monitor_index)
                                     .map(MonitorInfo::label)
-                                    .unwrap_or_else(|| "Pantalla principal".to_owned()),
+                                    .unwrap_or_else(|| i18n::t("Pantalla principal").to_owned()),
                             )
                             .show_ui(ui, |ui| {
                                 for (index, monitor) in self.monitors.iter().enumerate() {
@@ -1316,61 +1579,74 @@ impl App {
                     {
                         let ui = &mut columns[1];
                         widgets::field_label(ui, "Área");
-                        let mut zone = self.region.is_some()
-                            || self.screenshot_session.is_some()
-                            || self.selector.is_some();
+                        let mut mode = self.area_mode();
                         if widgets::segmented(
                             ui,
                             "area",
-                            &mut zone,
-                            &[(false, "Pantalla completa"), (true, "Zona")],
+                            &mut mode,
+                            &[
+                                (AreaMode::Screen, "Pantalla"),
+                                (AreaMode::Region, "Zona"),
+                                (AreaMode::Window, "Ventana"),
+                            ],
                         ) {
-                            if zone {
-                                if self.region.is_none() {
-                                    self.region = Some(self.default_region());
+                            match mode {
+                                AreaMode::Screen => {
+                                    self.region = None;
+                                    self.window_target = None;
                                     self.save_config();
                                 }
-                            } else {
-                                *action = Some(Action::ClearRegion);
+                                AreaMode::Region => {
+                                    self.window_target = None;
+                                    if self.region.is_none() {
+                                        self.region = Some(self.default_region());
+                                    }
+                                    self.save_config();
+                                }
+                                AreaMode::Window => {
+                                    self.region = None;
+                                    self.refresh_windows();
+                                    self.save_config();
+                                }
                             }
                         }
-                        if zone {
+                        if mode == AreaMode::Region {
                             ui.add_space(4.0);
                             match self.region {
                                 Some(region) => {
                                     ui.label(
-                                        RichText::new(format!(
+                                        i18n::rich_text(format!(
                                             "{} × {} en ({}, {})",
                                             region.width, region.height, region.x, region.y
                                         ))
                                         .font(FontId::monospace(10.5))
-                                        .color(theme::MUTED),
+                                        .color(theme::muted()),
                                     );
                                 }
                                 None => {
                                     ui.label(
-                                        RichText::new("Arrastra sobre la pantalla.")
+                                        i18n::rich_text("Arrastra sobre la pantalla.")
                                             .size(10.5)
-                                            .color(theme::DIM),
+                                            .color(theme::dim()),
                                     );
                                 }
                             }
                             if let Some(mut region) = self.region {
                                 ui.add_space(3.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("X").size(10.5).color(theme::DIM));
+                                    ui.label(i18n::rich_text("X").size(10.5).color(theme::dim()));
                                     ui.add(egui::DragValue::new(&mut region.x).speed(1));
-                                    ui.label(RichText::new("Y").size(10.5).color(theme::DIM));
+                                    ui.label(i18n::rich_text("Y").size(10.5).color(theme::dim()));
                                     ui.add(egui::DragValue::new(&mut region.y).speed(1));
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("A").size(10.5).color(theme::DIM));
+                                    ui.label(i18n::rich_text("A").size(10.5).color(theme::dim()));
                                     ui.add(
                                         egui::DragValue::new(&mut region.width)
                                             .speed(1)
                                             .range(2..=u32::MAX),
                                     );
-                                    ui.label(RichText::new("L").size(10.5).color(theme::DIM));
+                                    ui.label(i18n::rich_text("L").size(10.5).color(theme::dim()));
                                     ui.add(
                                         egui::DragValue::new(&mut region.height)
                                             .speed(1)
@@ -1432,15 +1708,19 @@ impl App {
                         }
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
+                            i18n::rich_text(format!(
                                 "≈ {:.0} Mbps · MP4 H.264",
                                 self.effective_bitrate() as f64 / 1_000_000.0
                             ))
                             .size(10.5)
-                            .color(theme::DIM),
+                            .color(theme::dim()),
                         );
                     }
                 });
+                if self.area_mode() == AreaMode::Window {
+                    ui.add_space(6.0);
+                    self.window_selector(ui);
+                }
             });
         });
     }
@@ -1454,8 +1734,8 @@ impl App {
         ui.painter().rect(
             rect,
             Rounding::same(18.0),
-            theme::CARD,
-            Stroke::new(1.0_f32, theme::LINE),
+            theme::card(),
+            Stroke::new(1.0_f32, theme::line()),
         );
         let inner = rect.shrink(2.0);
 
@@ -1476,44 +1756,67 @@ impl App {
                 Rect::from_center_size(center, egui::vec2(52.0, 34.0)),
                 Rounding::same(6.0),
                 Color32::TRANSPARENT,
-                Stroke::new(1.5_f32, theme::LINE),
+                Stroke::new(1.5_f32, theme::line()),
             );
             painter.line_segment(
                 [
                     center + egui::vec2(0.0, 17.0),
                     center + egui::vec2(0.0, 26.0),
                 ],
-                Stroke::new(1.5_f32, theme::LINE),
+                Stroke::new(1.5_f32, theme::line()),
             );
             painter.line_segment(
                 [
                     center + egui::vec2(-11.0, 26.0),
                     center + egui::vec2(11.0, 26.0),
                 ],
-                Stroke::new(1.5_f32, theme::LINE),
+                Stroke::new(1.5_f32, theme::line()),
             );
             painter.text(
                 inner.center() + egui::vec2(0.0, 52.0),
                 Align2::CENTER_CENTER,
-                "La vista previa aparece al grabar",
+                i18n::t("La vista previa aparece al grabar"),
                 FontId::proportional(13.5),
-                theme::DIM,
+                theme::dim(),
             );
         }
 
         match &self.phase {
-            Phase::Recording { started, .. } => {
+            Phase::Recording { recorder, .. } => {
                 let time = ui.input(|i| i.time) as f32;
-                let pulse = ((time * 2.0).sin() * 0.5 + 0.5) as f32;
+                let pulse = (time * 2.0).sin() * 0.5 + 0.5;
+                let paused = recorder.shared().is_paused();
                 let painter = ui.painter();
-                overlay_chip(
-                    painter,
-                    inner.min + egui::vec2(12.0, 12.0),
-                    Align2::LEFT_TOP,
-                    &format!("REC  {}", fmt_time(started.elapsed())),
-                    Some(theme::REC.gamma_multiply(0.5 + 0.5 * pulse)),
-                );
-                if let Some(monitor) = self.monitors.get(self.monitor_index) {
+                if paused {
+                    overlay_chip(
+                        painter,
+                        inner.min + egui::vec2(12.0, 12.0),
+                        Align2::LEFT_TOP,
+                        &format!(
+                            "{}  {}",
+                            i18n::t("PAUSA"),
+                            fmt_time(recorder.shared().active_elapsed())
+                        ),
+                        Some(theme::amber()),
+                    );
+                } else {
+                    overlay_chip(
+                        painter,
+                        inner.min + egui::vec2(12.0, 12.0),
+                        Align2::LEFT_TOP,
+                        &format!("REC  {}", fmt_time(recorder.shared().active_elapsed())),
+                        Some(theme::rec().gamma_multiply(0.5 + 0.5 * pulse)),
+                    );
+                }
+                if let Some(window) = &recorder.shared().window_title {
+                    overlay_chip(
+                        painter,
+                        egui::pos2(inner.right() - 12.0, inner.top() + 12.0),
+                        Align2::RIGHT_TOP,
+                        window,
+                        None,
+                    );
+                } else if let Some(monitor) = self.monitors.get(self.monitor_index) {
                     let (width, height) = self
                         .region
                         .map(|region| (region.width, region.height))
@@ -1542,14 +1845,14 @@ impl App {
                     Align2::CENTER_CENTER,
                     number.to_string(),
                     FontId::monospace(84.0),
-                    theme::TEXT,
+                    OVERLAY_TEXT,
                 );
                 painter.text(
                     inner.center() + egui::vec2(0.0, 44.0),
                     Align2::CENTER_CENTER,
-                    "La grabación comienza",
+                    i18n::t("La grabación comienza"),
                     FontId::proportional(13.0),
-                    theme::MUTED,
+                    OVERLAY_MUTED,
                 );
             }
             _ => {}
@@ -1565,55 +1868,78 @@ impl App {
                 ui.vertical(|ui| {
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("Preparando la zona…")
+                        i18n::rich_text("Preparando la zona…")
                             .size(17.0)
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     );
                     ui.label(
-                        RichText::new("capturando la pantalla")
+                        i18n::rich_text("capturando la pantalla")
                             .size(12.0)
-                            .color(theme::MUTED),
+                            .color(theme::muted()),
                     );
                 });
                 return;
             }
 
             match &self.phase {
-                Phase::Recording { started, .. } => {
+                Phase::Recording { recorder, .. } => {
+                    let paused = recorder.shared().is_paused();
                     if widgets::record_button(ui, true, true).clicked() {
                         *action = Some(Action::Stop);
+                    }
+                    ui.add_space(8.0);
+                    if widgets::ghost_button(ui, if paused { "Reanudar" } else { "Pausar" }, true)
+                        .clicked()
+                    {
+                        *action = Some(Action::TogglePause);
                     }
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new("Detener grabación")
-                                .size(17.0)
-                                .color(theme::TEXT),
+                            i18n::rich_text(if paused {
+                                "Grabación en pausa"
+                            } else {
+                                "Detener grabación"
+                            })
+                            .size(17.0)
+                            .color(theme::text()),
                         );
                         ui.label(
-                            RichText::new("el video se guarda al detener")
-                                .size(12.0)
-                                .color(theme::MUTED),
+                            i18n::rich_text(if paused {
+                                "pulsa Reanudar para continuar"
+                            } else {
+                                "el video se guarda al detener"
+                            })
+                            .size(12.0)
+                            .color(theme::muted()),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.vertical(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
-                                    RichText::new(fmt_time(started.elapsed()))
+                                    i18n::rich_text(fmt_time(recorder.shared().active_elapsed()))
                                         .font(FontId::monospace(30.0))
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 widgets::pill(
                                     ui,
                                     &format!("{:.0} fps", self.measured_fps),
-                                    theme::MUTED,
-                                    Some(theme::TEAL),
+                                    theme::muted(),
+                                    Some(theme::teal()),
                                 );
-                                widgets::pill(ui, &fmt_bytes(self.file_size), theme::MUTED, None);
+                                widgets::pill(ui, &fmt_bytes(self.file_size), theme::muted(), None);
+                                if paused {
+                                    widgets::pill(
+                                        ui,
+                                        "en pausa",
+                                        theme::muted(),
+                                        Some(theme::amber()),
+                                    );
+                                }
                             });
                         });
                     });
@@ -1625,11 +1951,15 @@ impl App {
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Comenzando…").size(17.0).color(theme::TEXT));
                         ui.label(
-                            RichText::new("pulsa el botón para cancelar")
+                            i18n::rich_text("Comenzando…")
+                                .size(17.0)
+                                .color(theme::text()),
+                        );
+                        ui.label(
+                            i18n::rich_text("pulsa el botón para cancelar")
                                 .size(12.0)
-                                .color(theme::MUTED),
+                                .color(theme::muted()),
                         );
                     });
                 }
@@ -1640,14 +1970,14 @@ impl App {
                     ui.vertical(|ui| {
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new("Procesando video…")
+                            i18n::rich_text("Procesando video…")
                                 .size(17.0)
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
                         ui.label(
-                            RichText::new("cerrando el archivo MP4")
+                            i18n::rich_text("cerrando el archivo MP4")
                                 .size(12.0)
-                                .color(theme::MUTED),
+                                .color(theme::muted()),
                         );
                     });
                 }
@@ -1659,17 +1989,17 @@ impl App {
                     ui.vertical(|ui| {
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new("Grabar pantalla")
+                            i18n::rich_text("Grabar pantalla")
                                 .size(17.0)
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
                         ui.label(
-                            RichText::new(match self.region {
+                            i18n::rich_text(match self.region {
                                 Some(_) => "solo la zona elegida · cuenta atrás de 3 s",
                                 None => "cuenta atrás de 3 segundos",
                             })
                             .size(12.0)
-                            .color(theme::MUTED),
+                            .color(theme::muted()),
                         );
                     });
                 }
@@ -1696,10 +2026,10 @@ impl App {
             ];
             for (tab, label) in tabs {
                 let selected = self.settings_tab == tab;
-                let text = RichText::new(label).size(12.5).color(if selected {
-                    theme::TEXT
+                let text = i18n::rich_text(label).size(12.5).color(if selected {
+                    theme::text()
                 } else {
-                    theme::MUTED
+                    theme::muted()
                 });
                 if ui.button(text).clicked() {
                     self.settings_tab = tab;
@@ -1709,12 +2039,13 @@ impl App {
         ui.add_space(4.0);
         widgets::hairline(ui);
         ui.add_space(8.0);
+        self.notice(ui);
 
         if locked {
             ui.label(
-                RichText::new("Los ajustes están bloqueados mientras se graba.")
+                i18n::rich_text("Los ajustes están bloqueados mientras se graba.")
                     .size(11.0)
-                    .color(theme::AMBER),
+                    .color(theme::amber()),
             );
             ui.add_space(6.0);
         }
@@ -1726,19 +2057,108 @@ impl App {
 
                   if self.settings_tab == SettingsTab::General {
                     card(ui, |ui| {
+                        widgets::section_title(ui, "Apariencia");
+                        ui.add_space(6.0);
+                        widgets::field_label(ui, "Tema");
+                        let mut light = self.light_theme;
+                        if widgets::segmented(
+                            ui,
+                            "tema",
+                            &mut light,
+                            &[(false, "Oscuro"), (true, "Claro")],
+                        ) {
+                            self.light_theme = light;
+                            theme::set_light(light);
+                            theme::apply(ui.ctx());
+                            self.save_config();
+                        }
+                        ui.add_space(6.0);
+                        widgets::field_label(ui, "Idioma");
+                        let mut language = self.language;
+                        if widgets::segmented(
+                            ui,
+                            "idioma",
+                            &mut language,
+                            &[(i18n::Lang::Es, "Español"), (i18n::Lang::En, "English")],
+                        ) {
+                            self.language = language;
+                            i18n::set(language);
+                            self.save_config();
+                        }
+                    });
+                  }
+
+                  if self.settings_tab == SettingsTab::General {
+                    card(ui, |ui| {
+                        widgets::section_title(ui, "Sistema");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                i18n::rich_text("Iniciar con Windows")
+                                    .size(13.0)
+                                    .color(theme::text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut on = self.autostart;
+                                widgets::toggle(ui, &mut on);
+                                if on != self.autostart {
+                                    match crate::autostart::set_enabled(on) {
+                                        Ok(()) => {
+                                            self.autostart = on;
+                                            self.save_config();
+                                        }
+                                        Err(error) => {
+                                            self.notice = Some((error, Instant::now()))
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        ui.label(
+                            i18n::rich_text("Se abre automáticamente al iniciar sesión.")
+                                .size(11.0)
+                                .color(theme::dim()),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                i18n::rich_text("Minimizar a la bandeja")
+                                    .size(13.0)
+                                    .color(theme::text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut on = self.minimize_to_tray;
+                                widgets::toggle(ui, &mut on);
+                                if on != self.minimize_to_tray {
+                                    self.minimize_to_tray = on;
+                                    crate::tray::set_enabled(on);
+                                    self.save_config();
+                                }
+                            });
+                        });
+                        ui.label(
+                            i18n::rich_text("Al minimizar, la ventana se oculta junto al reloj.")
+                                .size(11.0)
+                                .color(theme::dim()),
+                        );
+                    });
+                  }
+
+                  if self.settings_tab == SettingsTab::General {
+                    card(ui, |ui| {
                         widgets::section_title(ui, "Límites de grabación");
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Detener a los").size(12.0).color(theme::TEXT));
+                            ui.label(i18n::rich_text("Detener a los").size(12.0).color(theme::text()));
                             ui.add(egui::DragValue::new(&mut self.max_minutes).speed(1).range(0..=600));
-                            ui.label(RichText::new("minutos · 0 = sin límite").size(11.0).color(theme::DIM));
+                            ui.label(i18n::rich_text("minutos · 0 = sin límite").size(11.0).color(theme::dim()));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Detener al llegar a").size(12.0).color(theme::TEXT));
+                            ui.label(i18n::rich_text("Detener al llegar a").size(12.0).color(theme::text()));
                             ui.add(egui::DragValue::new(&mut self.max_megabytes).speed(5).range(0..=100_000));
-                            ui.label(RichText::new("MB · 0 = sin límite").size(11.0).color(theme::DIM));
+                            ui.label(i18n::rich_text("MB · 0 = sin límite").size(11.0).color(theme::dim()));
                         });
-                        if ui.button("Guardar límites").clicked() {
+                        if ui.button(i18n::t("Guardar límites")).clicked() {
                             self.save_config();
                         }
                     });
@@ -1750,9 +2170,9 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Audio del sistema")
+                                i18n::rich_text("Audio del sistema")
                                     .size(13.5)
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let mut on = self.capture_audio;
@@ -1764,10 +2184,31 @@ impl App {
                             });
                         });
                         ui.label(
-                            RichText::new("Graba lo que se reproduce en el equipo.")
+                            i18n::rich_text("Graba lo que se reproduce en el equipo.")
                                 .size(11.5)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
+                        ui.add_space(8.0);
+                        ui.add_enabled_ui(self.capture_audio, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::rich_text("Micrófono").size(13.5).color(theme::text()));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let mut on = self.capture_microphone;
+                                    widgets::toggle(ui, &mut on);
+                                    if on != self.capture_microphone {
+                                        self.capture_microphone = on;
+                                        self.save_config();
+                                    }
+                                });
+                            });
+                            ui.label(
+                                i18n::rich_text(
+                                    "Mezcla el micrófono predeterminado con el audio del sistema.",
+                                )
+                                .size(11.5)
+                                .color(theme::dim()),
+                            );
+                        });
                         ui.add_space(8.0);
                         widgets::field_label(ui, "Dispositivo de salida");
                         let mut selected = self
@@ -1778,10 +2219,14 @@ impl App {
                         options.extend(self.audio_devices.iter().cloned());
                         egui::ComboBox::from_id_salt("dispositivo-audio")
                             .width(ui.available_width() - 4.0)
-                            .selected_text(selected.clone())
+                            .selected_text(i18n::tr(&selected))
                             .show_ui(ui, |ui| {
                                 for option in &options {
-                                    ui.selectable_value(&mut selected, option.clone(), option);
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        option.clone(),
+                                        i18n::tr(option),
+                                    );
                                 }
                             });
                         let new_device = if selected == "Predeterminado" {
@@ -1795,7 +2240,7 @@ impl App {
                         }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Ganancia").size(12.0).color(theme::TEXT));
+                            ui.label(i18n::rich_text("Ganancia").size(12.0).color(theme::text()));
                             if ui
                                 .add(
                                     egui::Slider::new(&mut self.audio_gain, 0.0..=3.0)
@@ -1818,16 +2263,16 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Grabar / detener")
+                                i18n::rich_text("Grabar / detener")
                                     .size(13.0)
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if self.capturing_shortcut {
                                     ui.label(
-                                        RichText::new("Pulsa la combinación…")
+                                        i18n::rich_text("Pulsa la combinación…")
                                             .size(11.5)
-                                            .color(theme::AMBER),
+                                            .color(theme::amber()),
                                     );
                                 } else {
                                     if widgets::ghost_button(ui, "Cambiar", true).clicked() {
@@ -1836,74 +2281,115 @@ impl App {
                                         if let (Some(manager), Some(current)) =
                                             (&self.hotkey_manager, &self.hotkey_current)
                                         {
-                                            let _ = manager.unregister(current.clone());
+                                            let _ = manager.unregister(*current);
                                         }
                                         self.hotkey_current = None;
                                         self.capturing_shortcut = true;
                                     }
                                     ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new(self.shortcut.label())
+                                        i18n::rich_text(self.shortcut.label())
                                             .font(FontId::monospace(12.0))
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                 }
                             });
                         });
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Funciona desde cualquier aplicación.")
+                            i18n::rich_text("Funciona desde cualquier aplicación.")
                                 .size(11.0)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Captura instantánea")
+                                i18n::rich_text("Captura instantánea")
                                     .size(13.0)
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if self.capturing_screenshot_shortcut {
                                     ui.label(
-                                        RichText::new("Pulsa la combinación…")
+                                        i18n::rich_text("Pulsa la combinación…")
                                             .size(11.5)
-                                            .color(theme::AMBER),
+                                            .color(theme::amber()),
                                     );
                                 } else {
                                     if widgets::ghost_button(ui, "Cambiar", true).clicked() {
                                         if let (Some(manager), Some(current)) =
                                             (&self.hotkey_manager, &self.screenshot_hotkey)
                                         {
-                                            let _ = manager.unregister(current.clone());
+                                            let _ = manager.unregister(*current);
                                         }
                                         self.screenshot_hotkey = None;
                                         self.capturing_screenshot_shortcut = true;
                                     }
                                     ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new(self.screenshot_shortcut.label())
+                                        i18n::rich_text(self.screenshot_shortcut.label())
                                             .font(FontId::monospace(12.0))
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                 }
                             });
                         });
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Guarda un PNG de la pantalla sin grabar vídeo.")
+                            i18n::rich_text("Guarda un PNG de la pantalla sin grabar vídeo.")
                                 .size(11.0)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                i18n::rich_text("Pausar / reanudar")
+                                    .size(13.0)
+                                    .color(theme::text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.capturing_pause_shortcut {
+                                    ui.label(
+                                        i18n::rich_text("Pulsa la combinación…")
+                                            .size(11.5)
+                                            .color(theme::amber()),
+                                    );
+                                } else {
+                                    if widgets::ghost_button(ui, "Cambiar", true).clicked() {
+                                        if let (Some(manager), Some(current)) =
+                                            (&self.hotkey_manager, &self.pause_hotkey)
+                                        {
+                                            let _ = manager.unregister(*current);
+                                        }
+                                        self.pause_hotkey = None;
+                                        self.capturing_pause_shortcut = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        i18n::rich_text(self.pause_shortcut.label())
+                                            .font(FontId::monospace(12.0))
+                                            .color(theme::muted()),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            i18n::rich_text("Solo actúa mientras se está grabando.")
+                                .size(11.0)
+                                .color(theme::dim()),
                         );
                         if self.hotkey_current.is_none()
                             && self.screenshot_hotkey.is_none()
+                            && self.pause_hotkey.is_none()
                             && !self.capturing_shortcut
                             && !self.capturing_screenshot_shortcut
+                            && !self.capturing_pause_shortcut
                         {
                             ui.label(
-                                RichText::new(self.hotkey_status.as_str())
+                                i18n::rich_text(self.hotkey_status.as_str())
                                     .size(11.0)
-                                    .color(theme::AMBER),
+                                    .color(theme::amber()),
                             );
                         }
                     });
@@ -1915,9 +2401,9 @@ impl App {
                         ui.add_space(6.0);
                         widgets::field_label(ui, "Carpeta de grabaciones");
                         ui.label(
-                            RichText::new(shorten_path(&self.output_dir))
+                            i18n::rich_text(shorten_path(&self.output_dir))
                                 .font(FontId::monospace(11.5))
-                                .color(theme::MUTED),
+                                .color(theme::muted()),
                         );
                         ui.add_space(6.0);
                         if widgets::ghost_button(ui, "Cambiar carpeta…", true).clicked()
@@ -1931,9 +2417,9 @@ impl App {
                         ui.add_space(10.0);
                         widgets::field_label(ui, "Próximo archivo");
                         ui.label(
-                            RichText::new(self.next_filename())
+                            i18n::rich_text(self.next_filename())
                                 .font(FontId::monospace(11.0))
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
                     });
                   }
@@ -1944,9 +2430,9 @@ impl App {
                         ui.add_space(6.0);
                         if self.history.is_empty() {
                             ui.label(
-                                RichText::new("Aún no hay grabaciones en esta carpeta.")
+                                i18n::rich_text("Aún no hay grabaciones en esta carpeta.")
                                     .size(11.5)
-                                    .color(theme::DIM),
+                                    .color(theme::dim()),
                             );
                         }
                         let mut remove_index = None;
@@ -1961,12 +2447,12 @@ impl App {
                                 .format("%d/%m %H:%M")
                                 .to_string();
                             ui.label(
-                                RichText::new(name).font(FontId::monospace(11.0)).color(theme::TEXT),
+                                i18n::rich_text(name).font(FontId::monospace(11.0)).color(theme::text()),
                             );
                             ui.label(
-                                RichText::new(format!("{date} · {}", fmt_bytes(item.size)))
+                                i18n::rich_text(format!("{date} · {}", fmt_bytes(item.size)))
                                     .size(10.5)
-                                    .color(theme::DIM),
+                                    .color(theme::dim()),
                             );
                             ui.horizontal(|ui| {
                                 if widgets::ghost_button(ui, "Abrir", true).clicked() {
@@ -2003,28 +2489,41 @@ impl App {
                             let (rect, _) =
                                 ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
                             let center = rect.center();
-                            ui.painter().circle_filled(center, 7.5, theme::REC);
-                            ui.painter().circle_filled(center, 3.0, theme::TEXT);
-                            ui.label(RichText::new("Grabador Pro").size(14.0).color(theme::TEXT));
+                            ui.painter().circle_filled(center, 7.5, theme::rec());
+                            ui.painter().circle_filled(center, 3.0, theme::text());
+                            ui.label(i18n::rich_text("Grabador Pro").size(14.0).color(theme::text()));
                             ui.label(
-                                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                i18n::rich_text(format!("v{}", env!("CARGO_PKG_VERSION")))
                                     .size(11.0)
-                                    .color(theme::MUTED),
+                                    .color(theme::muted()),
                             );
                         });
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new(
+                            i18n::rich_text(
                                 "Grabador de pantalla con audio del sistema para Windows.",
                             )
                             .size(11.5)
-                            .color(theme::DIM),
+                            .color(theme::dim()),
                         );
                         ui.label(
-                            RichText::new("Rust · egui · Windows Graphics Capture · WASAPI")
+                            i18n::rich_text("Rust · egui · Windows Graphics Capture · WASAPI")
                                 .size(10.5)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
+                        ui.add_space(10.0);
+                        widgets::section_title(ui, "Registro de diagnóstico");
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if widgets::ghost_button(ui, "Abrir registro", true).clicked() {
+                                crate::diagnostics::open();
+                            }
+                            ui.label(
+                                egui::RichText::new(shorten_path(&crate::config::data_dir().join("grabador.log")))
+                                    .font(FontId::monospace(10.5))
+                                    .color(theme::dim()),
+                            );
+                        });
                     });
                   }
 
@@ -2034,9 +2533,12 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!("Versión instalada: {}", env!("CARGO_PKG_VERSION")))
+                                i18n::rich_text(i18n::tr_args(
+                                    "Versión instalada: {}",
+                                    &[env!("CARGO_PKG_VERSION")],
+                                ))
                                     .size(11.5)
-                                    .color(theme::MUTED),
+                                    .color(theme::muted()),
                             );
                             ui.add_space(6.0);
                             let busy = matches!(
@@ -2054,37 +2556,37 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(
-                                        RichText::new("Comprobando GitHub…")
+                                        i18n::rich_text("Comprobando GitHub…")
                                             .size(11.0)
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                 });
                             }
                             UpdateState::UpToDate => {
                                 ui.label(
-                                    RichText::new("Estás usando la última versión publicada.")
+                                    i18n::rich_text("Estás usando la última versión publicada.")
                                         .size(11.0)
-                                        .color(theme::TEAL),
+                                        .color(theme::teal()),
                                 );
                             }
                             UpdateState::Available(release) => {
                                 if release.same_version {
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Hay una compilación actualizada de {} ({})",
-                                            release.version, release.tag
-                                        ))
+                                        i18n::rich_text(i18n::tr_args(
+                                        "Hay una compilación actualizada de {} ({})",
+                                        &[&release.version, &release.tag],
+                                    ))
                                         .size(11.5)
-                                        .color(theme::AMBER),
+                                        .color(theme::amber()),
                                     );
                                 } else {
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Versión {} disponible ({})",
-                                            release.version, release.tag
-                                        ))
+                                        i18n::rich_text(i18n::tr_args(
+                                        "Versión {} disponible ({})",
+                                        &[&release.version, &release.tag],
+                                    ))
                                         .size(11.5)
-                                        .color(theme::AMBER),
+                                        .color(theme::amber()),
                                     );
                                 }
                                 ui.add_space(6.0);
@@ -2094,43 +2596,43 @@ impl App {
                                 }
                                 ui.add_space(3.0);
                                 ui.label(
-                                    RichText::new(
+                                    i18n::rich_text(
                                         "Se instalará al cerrar la app y se abrirá sola.",
                                     )
                                     .size(10.5)
-                                    .color(theme::DIM),
+                                    .color(theme::dim()),
                                 );
                             }
                             UpdateState::Downloading => {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(
-                                        RichText::new("Descargando actualización…")
+                                        i18n::rich_text("Descargando actualización…")
                                             .size(11.0)
-                                            .color(theme::MUTED),
+                                            .color(theme::muted()),
                                     );
                                 });
                             }
                             UpdateState::Scheduled => {
                                 ui.label(
-                                    RichText::new("Actualización preparada. Cerrando e instalando…")
+                                    i18n::rich_text("Actualización preparada. Cerrando e instalando…")
                                         .size(11.0)
-                                        .color(theme::TEAL),
+                                        .color(theme::teal()),
                                 );
                             }
                             UpdateState::Error(message) => {
                                 ui.label(
-                                    RichText::new(message.as_str())
+                                    i18n::rich_text(message.as_str())
                                         .size(11.0)
-                                        .color(theme::REC),
+                                        .color(theme::rec()),
                                 );
                                 if updater::error_file().is_some_and(|path| path.exists()) {
                                     ui.label(
-                                        RichText::new(
+                                        i18n::rich_text(
                                             "El actualizador dejó error-actualizacion.txt junto al ejecutable.",
                                         )
                                         .size(10.5)
-                                        .color(theme::AMBER),
+                                        .color(theme::amber()),
                                     );
                                 }
                             }
@@ -2154,18 +2656,19 @@ impl App {
             Phase::Saved { path, warning } => {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.0, theme::TEAL);
-                    ui.label(RichText::new("Guardado").size(12.0).color(theme::TEAL));
+                    ui.painter()
+                        .circle_filled(rect.center(), 4.0, theme::teal());
+                    ui.label(i18n::rich_text("Guardado").size(12.0).color(theme::teal()));
                     ui.label(
-                        RichText::new(shorten_path(path))
+                        i18n::rich_text(shorten_path(path))
                             .font(FontId::monospace(11.5))
-                            .color(theme::MUTED),
+                            .color(theme::muted()),
                     );
                     if let Some(warning) = warning {
                         ui.label(
-                            RichText::new("con advertencias")
+                            i18n::rich_text("con advertencias")
                                 .size(11.5)
-                                .color(theme::AMBER),
+                                .color(theme::amber()),
                         )
                         .on_hover_text(warning.as_str());
                     }
@@ -2184,8 +2687,8 @@ impl App {
             Phase::Failed { message } => {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 4.0, theme::REC);
-                    ui.label(RichText::new(message).size(12.0).color(theme::REC));
+                    ui.painter().circle_filled(rect.center(), 4.0, theme::rec());
+                    ui.label(i18n::rich_text(message).size(12.0).color(theme::rec()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::ghost_button(ui, "Volver", true).clicked() {
                             *action = Some(Action::NewRecording);
@@ -2195,15 +2698,24 @@ impl App {
             }
             Phase::Recording { recorder, .. } => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Grabando en").size(11.5).color(theme::MUTED));
                     ui.label(
-                        RichText::new(shorten_path(&recorder.shared().output_path))
+                        i18n::rich_text("Grabando en")
+                            .size(11.5)
+                            .color(theme::muted()),
+                    );
+                    ui.label(
+                        i18n::rich_text(shorten_path(&recorder.shared().output_path))
                             .font(FontId::monospace(11.0))
-                            .color(theme::DIM),
+                            .color(theme::dim()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.capture_audio {
-                            widgets::pill(ui, "audio del sistema", theme::MUTED, Some(theme::TEAL));
+                            widgets::pill(
+                                ui,
+                                "audio del sistema",
+                                theme::muted(),
+                                Some(theme::teal()),
+                            );
                         }
                     });
                 });
@@ -2212,22 +2724,22 @@ impl App {
                 ui.horizontal(|ui| {
                     if self.screenshot_session.is_some() || self.selector.is_some() {
                         ui.label(
-                            RichText::new("Selecciona la zona en pantalla · Esc cancela")
+                            i18n::rich_text("Selecciona la zona en pantalla · Esc cancela")
                                 .size(11.5)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
                     } else {
                         ui.label(
-                            RichText::new("Listo para grabar · MP4 con H.264 y AAC")
+                            i18n::rich_text("Listo para grabar · MP4 con H.264 y AAC")
                                 .size(11.5)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(shorten_path(&self.output_dir))
+                            i18n::rich_text(shorten_path(&self.output_dir))
                                 .font(FontId::monospace(11.0))
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         );
                     });
                 });
@@ -2239,11 +2751,15 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Captura de nuevas combinaciones de atajos.
-        for target in [true, false] {
-            let active = if target {
-                self.capturing_shortcut
-            } else {
-                self.capturing_screenshot_shortcut
+        for target in [
+            ShortcutTarget::Main,
+            ShortcutTarget::Screenshot,
+            ShortcutTarget::Pause,
+        ] {
+            let active = match target {
+                ShortcutTarget::Main => self.capturing_shortcut,
+                ShortcutTarget::Screenshot => self.capturing_screenshot_shortcut,
+                ShortcutTarget::Pause => self.capturing_pause_shortcut,
             };
             if !active {
                 continue;
@@ -2261,19 +2777,26 @@ impl eframe::App for App {
             });
             if let Some((key, modifiers)) = pressed {
                 if key == egui::Key::Escape {
-                    if target {
-                        self.capturing_shortcut = false;
-                    } else {
-                        self.capturing_screenshot_shortcut = false;
+                    match target {
+                        ShortcutTarget::Main => self.capturing_shortcut = false,
+                        ShortcutTarget::Screenshot => self.capturing_screenshot_shortcut = false,
+                        ShortcutTarget::Pause => self.capturing_pause_shortcut = false,
                     }
                     self.register_shortcut();
                 } else if let Some(shortcut) = Shortcut::from_egui(key, modifiers) {
-                    if target {
-                        self.shortcut = shortcut;
-                        self.capturing_shortcut = false;
-                    } else {
-                        self.screenshot_shortcut = shortcut;
-                        self.capturing_screenshot_shortcut = false;
+                    match target {
+                        ShortcutTarget::Main => {
+                            self.shortcut = shortcut;
+                            self.capturing_shortcut = false;
+                        }
+                        ShortcutTarget::Screenshot => {
+                            self.screenshot_shortcut = shortcut;
+                            self.capturing_screenshot_shortcut = false;
+                        }
+                        ShortcutTarget::Pause => {
+                            self.pause_shortcut = shortcut;
+                            self.capturing_pause_shortcut = false;
+                        }
                     }
                     self.register_shortcut();
                     self.save_config();
@@ -2295,7 +2818,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("cabecera")
             .frame(
                 egui::Frame::none()
-                    .fill(theme::INK)
+                    .fill(theme::ink())
                     .inner_margin(egui::Margin::symmetric(26.0, 16.0)),
             )
             .show(ctx, |ui| self.header(ui, &mut action));
@@ -2303,14 +2826,14 @@ impl eframe::App for App {
         egui::TopBottomPanel::bottom("pie")
             .frame(
                 egui::Frame::none()
-                    .fill(theme::INK)
+                    .fill(theme::ink())
                     .inner_margin(egui::Margin::symmetric(26.0, 12.0)),
             )
             .show(ctx, |ui| self.footer(ui, &mut action));
 
         if self.settings_open {
             let mut open = true;
-            egui::Window::new("Ajustes")
+            egui::Window::new(i18n::t("Ajustes"))
                 .open(&mut open)
                 .resizable(false)
                 .default_width(480.0)
@@ -2319,9 +2842,9 @@ impl eframe::App for App {
                 .min_height(420.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(theme::PANEL)
+                        .fill(theme::panel())
                         .rounding(Rounding::same(14.0))
-                        .stroke(Stroke::new(1.0_f32, theme::LINE))
+                        .stroke(Stroke::new(1.0_f32, theme::line()))
                         .inner_margin(egui::Margin::same(20.0)),
                 )
                 .show(ctx, |ui| self.settings_window(ui));
@@ -2333,7 +2856,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(theme::INK)
+                    .fill(theme::ink())
                     .inner_margin(egui::Margin {
                         left: 26.0,
                         right: 18.0,
@@ -2356,9 +2879,9 @@ impl eframe::App for App {
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
-        .fill(theme::CARD)
+        .fill(theme::card())
         .rounding(Rounding::same(14.0))
-        .stroke(Stroke::new(1.0_f32, theme::LINE))
+        .stroke(Stroke::new(1.0_f32, theme::line()))
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, add);
     ui.add_space(12.0);
@@ -2371,7 +2894,7 @@ fn overlay_chip(
     text: &str,
     dot: Option<Color32>,
 ) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(12.0), theme::TEXT);
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(12.0), OVERLAY_TEXT);
     let mut size = galley.size() + egui::vec2(20.0, 9.0);
     if dot.is_some() {
         size.x += 10.0;
@@ -2399,7 +2922,7 @@ fn overlay_chip(
     painter.galley(
         egui::pos2(x, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::TEXT,
+        OVERLAY_TEXT,
     );
 }
 
@@ -2480,7 +3003,7 @@ fn hud_stop_button(ui: &mut egui::Ui) -> egui::Response {
     painter.rect_filled(
         rect,
         Rounding::same(8.0),
-        theme::REC.gamma_multiply(0.75 + 0.25 * hover),
+        theme::rec().gamma_multiply(0.75 + 0.25 * hover),
     );
     painter.rect_filled(
         Rect::from_center_size(rect.center(), egui::vec2(9.0, 9.0)),
@@ -2490,20 +3013,58 @@ fn hud_stop_button(ui: &mut egui::Ui) -> egui::Response {
     resp
 }
 
+fn hud_pause_button(ui: &mut egui::Ui, paused: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        Rounding::same(8.0),
+        theme::card_hover().gamma_multiply(0.55 + 0.45 * hover),
+    );
+    let color = theme::amber();
+    if paused {
+        let center = rect.center();
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                center + egui::vec2(-4.0, -6.0),
+                center + egui::vec2(7.0, 0.0),
+                center + egui::vec2(-4.0, 6.0),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    } else {
+        painter.rect_filled(
+            Rect::from_center_size(rect.center() + egui::vec2(-3.5, 0.0), egui::vec2(4.0, 11.0)),
+            Rounding::same(1.0),
+            color,
+        );
+        painter.rect_filled(
+            Rect::from_center_size(rect.center() + egui::vec2(3.5, 0.0), egui::vec2(4.0, 11.0)),
+            Rounding::same(1.0),
+            color,
+        );
+    }
+    resp
+}
+
 fn hud_keycap(ui: &mut egui::Ui, label: &str) {
     let galley =
         ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::monospace(10.5), theme::MUTED);
+            .layout_no_wrap(label.to_owned(), FontId::monospace(10.5), theme::muted());
     let size = galley.size() + egui::vec2(12.0, 6.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(
         rect,
         Rounding::same(5.0),
-        theme::CARD,
-        Stroke::new(1.0_f32, theme::LINE),
+        theme::card(),
+        Stroke::new(1.0_f32, theme::line()),
     );
     ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, theme::MUTED);
+        .galley(rect.center() - galley.size() / 2.0, galley, theme::muted());
 }
 
 /// Marca una ventana propia para que Windows no la incluya en las capturas.
@@ -2542,7 +3103,7 @@ unsafe extern "system" fn find_main_window_proc(hwnd: HWND, lparam: LPARAM) -> B
 }
 
 /// Localiza la ventana principal del proceso (la del título "Grabador Pro").
-fn main_window_hwnd() -> Option<HWND> {
+pub(crate) fn main_window_hwnd() -> Option<HWND> {
     let mut state = MainWindowSearch {
         pid: std::process::id(),
         found: None,
@@ -2567,6 +3128,18 @@ fn set_main_window_capture_affinity(exclude: bool) {
     }
 }
 
+/// Busca una ventana capturable por su título exacto.
+fn find_window_by_title(title: &str) -> Option<WindowTarget> {
+    let windows = windows_capture::window::Window::enumerate().ok()?;
+    windows
+        .into_iter()
+        .find(|window| window.title().is_ok_and(|name| name == title))
+        .map(|window| WindowTarget {
+            hwnd: window.as_raw_hwnd() as isize,
+            title: title.to_owned(),
+        })
+}
+
 fn enumerate_monitors() -> Vec<MonitorInfo> {
     let mut list = Vec::new();
     if let Ok(monitors) = Monitor::enumerate() {
@@ -2582,7 +3155,7 @@ fn enumerate_monitors() -> Vec<MonitorInfo> {
     }
     if list.is_empty() {
         list.push(MonitorInfo {
-            name: "Pantalla principal".to_owned(),
+            name: i18n::tr("Pantalla principal"),
             width: 1920,
             height: 1080,
         });
