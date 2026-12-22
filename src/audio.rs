@@ -6,7 +6,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -250,6 +253,90 @@ fn open_microphone() -> Result<(AudioClient, AudioCaptureClient)> {
     Ok((client, capture))
 }
 
+/// Monitor ligero del micrófono para la interfaz: mide el nivel en vivo
+/// mientras se configuran los ajustes, sin grabar nada.
+pub struct MicMonitor {
+    stop: Arc<AtomicBool>,
+    level: Arc<AtomicU32>,
+    error: Arc<std::sync::Mutex<Option<String>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MicMonitor {
+    /// Abre el micrófono predeterminado y empieza a medir.
+    pub fn start() -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let error = Arc::new(std::sync::Mutex::new(None));
+        let (stop_thread, level_thread, error_thread) =
+            (stop.clone(), level.clone(), error.clone());
+        let thread = thread::Builder::new()
+            .name("grabador-micro-nivel".into())
+            .spawn(move || {
+                if let Err(e) = monitor_microphone(&stop_thread, &level_thread) {
+                    diag!("Monitor de micrófono: {e:#}");
+                    *error_thread.lock().unwrap() = Some(format!("{e:#}"));
+                }
+            })
+            .map_err(|e| anyhow!("No se pudo iniciar el monitor del micrófono: {e}"))?;
+        Ok(Self {
+            stop,
+            level,
+            error,
+            thread: Some(thread),
+        })
+    }
+
+    /// Pico suavizado actual (0.0–1.0).
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    /// Error si el micrófono no se pudo abrir.
+    pub fn error(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MicMonitor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn monitor_microphone(stop: &AtomicBool, level: &AtomicU32) -> Result<()> {
+    initialize_mta().ok().map_err(|e| anyhow!("COM: {e}"))?;
+    let (client, capture) = open_microphone()?;
+    let mut queue: VecDeque<u8> = VecDeque::new();
+    let mut smooth = 0.0f32;
+    while !stop.load(Ordering::Relaxed) {
+        let mut read_total = 0usize;
+        loop {
+            let before = queue.len();
+            let _ = capture.read_from_device_to_deque(&mut queue);
+            let read = queue.len() - before;
+            if read == 0 {
+                break;
+            }
+            read_total += read;
+            if read_total > (1 << 20) {
+                break;
+            }
+        }
+        let data = queue.make_contiguous();
+        let peak = peak_level(data);
+        queue.clear();
+        smooth = peak.max(smooth * 0.82);
+        level.store(smooth.to_bits(), Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let _ = client.stop_stream();
+    Ok(())
+}
+
 /// Escribe silencio (mezclando micrófono si se indica) hasta alcanzar el
 /// reloj activo de la grabación, en trozos de como mucho 10 ms.
 fn pad_to_clock(
@@ -269,6 +356,13 @@ fn pad_to_clock(
         push_audio(shared, gained);
         *sent_frames += frames as u64;
     }
+}
+
+/// Pico absoluto (0.0–1.0) de una tira PCM de 16 bits.
+fn peak_level(data: &[u8]) -> f32 {
+    data.chunks_exact(2)
+        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() as f32 / 32768.0)
+        .fold(0.0f32, f32::max)
 }
 
 fn apply_gain(input: &[u8], output: &mut Vec<u8>, gain: f32) {
@@ -298,10 +392,7 @@ fn mix_into(samples: &mut [u8], extra: &mut VecDeque<u8>) {
 }
 
 fn push_audio(shared: &Shared, bytes: &[u8]) {
-    let peak = bytes
-        .chunks_exact(2)
-        .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() as f32 / 32768.0)
-        .fold(0.0f32, f32::max);
+    let peak = peak_level(bytes);
     let previous = shared.level();
     shared
         .level
@@ -325,6 +416,18 @@ mod tests {
         let b = i16::from_le_bytes([output[2], output[3]]);
         assert!((a - 8192).abs() <= 1);
         assert_eq!(b, -16384);
+    }
+
+    #[test]
+    fn pico_detecta_sonido() {
+        let mut data = Vec::new();
+        for value in [0i16, 100, -300, 16_384, -32_768] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        assert!((peak_level(&data) - 1.0).abs() < f32::EPSILON);
+        let quiet = 1000i16.to_le_bytes();
+        assert!((peak_level(&quiet) - 1000.0 / 32768.0).abs() < 0.001);
+        assert_eq!(peak_level(&[]), 0.0);
     }
 
     #[test]

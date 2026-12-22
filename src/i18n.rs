@@ -195,6 +195,9 @@ fn english(text: &str) -> Option<&'static str> {
         "Graba lo que se reproduce en el equipo." => "Records what plays on the computer.",
         "Audio del sistema" => "System audio",
         "Micrófono" => "Microphone",
+        "Nivel del micrófono" => "Microphone level",
+        "Detectando sonido" => "Sound detected",
+        "Sin señal: habla o reproduce algo" => "No signal: speak or play something",
         "Mezcla el micrófono predeterminado con el audio del sistema." => {
             "Mixes the default microphone with system audio."
         }

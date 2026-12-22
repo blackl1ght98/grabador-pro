@@ -81,6 +81,8 @@ pub struct App {
     audio_devices: Vec<String>,
     audio_gain: f32,
     capture_microphone: bool,
+    /// Medidor en vivo del micrófono mientras se configura (pestaña Audio).
+    mic_monitor: Option<crate::audio::MicMonitor>,
     /// Ventana elegida como fuente de captura (alternativa a pantalla/zona).
     window_target: Option<WindowTarget>,
     window_list: Vec<WindowEntry>,
@@ -346,6 +348,7 @@ impl App {
             audio_devices: crate::audio::list_render_devices(),
             audio_gain: config.audio_gain,
             capture_microphone: config.capture_microphone,
+            mic_monitor: None,
             window_target: None,
             window_list: Vec::new(),
             last_window_refresh: Instant::now()
@@ -556,6 +559,9 @@ impl App {
     }
 
     fn begin_recording(&mut self) {
+        // El monitor de la interfaz suelta el micrófono antes de que lo abra
+        // el hilo de audio de la grabación.
+        self.mic_monitor = None;
         let path = self.output_dir.join(self.next_filename());
         let config = RecorderConfig {
             monitor_index: self.monitor_index,
@@ -1025,6 +1031,17 @@ impl App {
         }
 
         self.update_tray();
+
+        // El medidor del micrófono solo vive mientras se configura el audio.
+        let busy = matches!(
+            self.phase,
+            Phase::Countdown { .. } | Phase::Recording { .. } | Phase::Finalizing { .. }
+        );
+        if self.mic_monitor.is_some()
+            && (!self.settings_open || self.settings_tab != SettingsTab::Audio || busy)
+        {
+            self.mic_monitor = None;
+        }
     }
 
     /// Oculta la ventana en la bandeja al minimizar, si está activado.
@@ -2209,6 +2226,40 @@ impl App {
                                 .color(theme::dim()),
                             );
                         });
+                        if self.capture_microphone && !locked {
+                            if self.mic_monitor.is_none() {
+                                match crate::audio::MicMonitor::start() {
+                                    Ok(monitor) => self.mic_monitor = Some(monitor),
+                                    Err(error) => {
+                                        self.notice =
+                                            Some((format!("{error:#}"), Instant::now()));
+                                    }
+                                }
+                            }
+                            if let Some(monitor) = &self.mic_monitor {
+                                ui.add_space(6.0);
+                                widgets::field_label(ui, "Nivel del micrófono");
+                                widgets::level_meter(ui, monitor.level());
+                                let live = monitor.level() > 0.02;
+                                ui.label(
+                                    i18n::rich_text(if live {
+                                        "Detectando sonido"
+                                    } else {
+                                        "Sin señal: habla o reproduce algo"
+                                    })
+                                    .size(10.5)
+                                    .color(if live { theme::teal() } else { theme::dim() }),
+                                );
+                                if let Some(error) = monitor.error() {
+                                    ui.label(
+                                        egui::RichText::new(error)
+                                            .size(10.5)
+                                            .color(theme::rec()),
+                                    );
+                                }
+                                ui.ctx().request_repaint_after(Duration::from_millis(60));
+                            }
+                        }
                         ui.add_space(8.0);
                         widgets::field_label(ui, "Dispositivo de salida");
                         let mut selected = self
