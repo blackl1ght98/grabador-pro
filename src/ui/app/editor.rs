@@ -59,6 +59,7 @@ pub(super) struct EditorState {
     tool: AnnotationTool,
     color: [u8; 3],
     current: Option<Stroke>,
+    maximized: bool,
     trim_start: f64,
     trim_end: f64,
     /// Zoom de la línea de tiempo (1 = todo el vídeo) y desplazamiento.
@@ -101,6 +102,7 @@ impl EditorState {
             tool: AnnotationTool::Pen,
             color: [255, 70, 84],
             current: None,
+            maximized: false,
             trim_start: 0.0,
             trim_end: 0.0,
             zoom: 1.0,
@@ -162,7 +164,11 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(egui::vec2(960.0, 640.0))
+            .fixed_size(if editor.maximized {
+                (ctx.screen_rect().size() - egui::vec2(16.0, 40.0)).max(egui::vec2(820.0, 560.0))
+            } else {
+                egui::vec2(960.0, 640.0)
+            })
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .frame(
                 egui::Frame::none()
@@ -293,6 +299,19 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         {
             *editor = EditorState::open(path);
         }
+        if widgets::ghost_button(
+            ui,
+            if editor.maximized {
+                "Restaurar"
+            } else {
+                "Maximizar"
+            },
+            true,
+        )
+        .clicked()
+        {
+            editor.maximized = !editor.maximized;
+        }
         if widgets::ghost_button(ui, "Guardar", true).clicked() {
             let message = save_project(editor);
             editor.status = Some((message, Instant::now()));
@@ -386,7 +405,7 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         let inspector_width = 280.0;
         let preview_width = (ui.available_width() - inspector_width - 14.0).max(400.0);
         // Altura fija: el contenido no debe realimentar el tamaño de la ventana.
-        let body_height = 340.0;
+        let body_height = (ui.available_height() - 160.0).max(260.0);
         ui.allocate_ui_with_layout(
             egui::vec2(preview_width, body_height),
             Layout::top_down(Align::Min),
@@ -1830,8 +1849,13 @@ fn split_at_playhead(editor: &mut EditorState) {
     let at = editor.playhead;
     let crosses = |timed: &EditorStroke| timed.start + 0.05 < at && at + 0.05 < timed.end;
     if !editor.strokes.iter().any(crosses) {
+        editor.status = Some((
+            i18n::t("Nada que dividir en el cabezal").to_owned(),
+            Instant::now(),
+        ));
         return;
     }
+    editor.status = Some((i18n::t("Trazo dividido").to_owned(), Instant::now()));
     push_undo(editor);
     let mut result = Vec::with_capacity(editor.strokes.len() + 2);
     for timed in editor.strokes.drain(..) {
