@@ -159,6 +159,10 @@ pub struct Shared {
     pub webcam_position: Mutex<(f32, f32)>,
     /// Área capturada en coordenadas de pantalla: x, y, ancho, alto.
     pub capture_area: (i32, i32, u32, u32),
+    /// Último fotograma sin la webcam, para repintarla al moverla.
+    pub last_frame: Mutex<Option<(Vec<u8>, u32, u32, i64)>>,
+    /// La posición de la webcam cambió y hay que repintar.
+    pub webcam_dirty: AtomicBool,
 }
 
 impl Shared {
@@ -445,8 +449,11 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             }
             flip_rows(data, width, height, &mut self.flip_buffer);
             self.paint_clicks(width, height);
+            if self.shared.camera.is_some() {
+                *self.shared.last_frame.lock().unwrap() =
+                    Some((self.flip_buffer.clone(), width, height, timestamp));
+            }
             self.paint_webcam(width, height);
-
             let mut slot = self.shared.encoder.lock().unwrap();
             if let Some(encoder) = slot.as_mut()
                 && let Err(e) = encoder.send_frame_buffer(
@@ -488,8 +495,11 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 }
                 flip_rows(data, width, height, &mut self.flip_buffer);
                 self.paint_clicks(width, height);
+                if self.shared.camera.is_some() {
+                    *self.shared.last_frame.lock().unwrap() =
+                        Some((self.flip_buffer.clone(), width, height, timestamp));
+                }
                 self.paint_webcam(width, height);
-
                 let mut slot = self.shared.encoder.lock().unwrap();
                 if let Some(encoder) = slot.as_mut()
                     && let Err(e) = encoder
@@ -538,6 +548,7 @@ pub struct Recorder {
     audio_thread: Option<JoinHandle<()>>,
     watchdog_thread: Option<JoinHandle<()>>,
     click_thread: Option<JoinHandle<()>>,
+    webcam_thread: Option<JoinHandle<()>>,
     _camera: Option<super::camera::CameraCapture>,
 }
 
@@ -655,6 +666,8 @@ impl Recorder {
             camera: camera_shared,
             webcam_position: Mutex::new(config.webcam_position),
             capture_area: (capture_origin.0, capture_origin.1, width, height),
+            last_frame: Mutex::new(None),
+            webcam_dirty: AtomicBool::new(false),
         });
 
         diag!(
@@ -725,6 +738,53 @@ impl Recorder {
             None
         };
 
+        // Repinta la webcam sobre el último fotograma mientras se mueve, para
+        // que su posición no dependa de que la pantalla genere fotogramas.
+        let webcam_thread = if camera.is_some() {
+            let shared = shared.clone();
+            Some(
+                thread::Builder::new()
+                    .name("grabador-webcam-repintar".into())
+                    .spawn(move || {
+                        let mut last_ticks = i64::MIN;
+                        let mut repeats = 0i64;
+                        while !shared.stop.load(Ordering::Relaxed) {
+                            if shared.webcam_dirty.swap(false, Ordering::Relaxed) {
+                                let sample = shared.last_frame.lock().unwrap().clone();
+                                if let Some((mut buffer, width, height, ticks)) = sample {
+                                    if ticks != last_ticks {
+                                        last_ticks = ticks;
+                                        repeats = 0;
+                                    }
+                                    repeats += 1;
+                                    let position = *shared.webcam_position.lock().unwrap();
+                                    let camera = shared
+                                        .camera
+                                        .as_ref()
+                                        .and_then(|camera| camera.lock().unwrap().clone());
+                                    if let Some(camera) = camera {
+                                        draw_pip(&mut buffer, width, height, &camera, position);
+                                        let mut slot = shared.encoder.lock().unwrap();
+                                        if let Some(encoder) = slot.as_mut() {
+                                            let _ = encoder.send_frame_buffer(
+                                                &buffer,
+                                                ticks + repeats * 10_000,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(16));
+                        }
+                    })
+                    .map_err(|error| {
+                        anyhow!("No se pudo iniciar el repintado de la webcam: {error}")
+                    })?,
+            )
+        } else {
+            None
+        };
+
         let audio_thread = if config.capture_audio && !config.screenshot_mode {
             Some(audio::spawn(
                 shared.clone(),
@@ -776,6 +836,7 @@ impl Recorder {
             audio_thread,
             watchdog_thread,
             click_thread,
+            webcam_thread,
             _camera: camera,
         })
     }
@@ -801,6 +862,9 @@ impl Recorder {
             let _ = thread.join();
         }
         if let Some(thread) = self.click_thread.take() {
+            let _ = thread.join();
+        }
+        if let Some(thread) = self.webcam_thread.take() {
             let _ = thread.join();
         }
         if let Some(thread) = self.audio_thread.take() {
@@ -1070,8 +1134,8 @@ impl RecordingBackend for Shared {
 
     fn set_webcam_position(&self, position: crate::domain::webcam::WebcamPosition) {
         *self.webcam_position.lock().unwrap() = position;
+        self.webcam_dirty.store(true, Ordering::Relaxed);
     }
-
     fn capture_area(&self) -> (i32, i32, u32, u32) {
         self.capture_area
     }

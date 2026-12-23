@@ -408,6 +408,20 @@ fn headless_record(
     match platform::recorder::Recorder::start(config) {
         Ok(recorder) => {
             let shared = recorder.shared().clone();
+            // Prueba de movimiento del PiP (posición animada) sin interfaz.
+            if std::env::var("GRABADOR_TEST_PAN").is_ok() {
+                let shared_pan = shared.clone();
+                std::thread::spawn(move || {
+                    for step in 0..90 {
+                        let t = step as f32 / 89.0;
+                        *shared_pan.webcam_position.lock().unwrap() = (t, t);
+                        shared_pan
+                            .webcam_dirty
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(33));
+                    }
+                });
+            }
             if let Some(pause) = pause_seconds {
                 std::thread::sleep(Duration::from_secs(1));
                 shared.request_pause();
