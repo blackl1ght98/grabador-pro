@@ -78,6 +78,8 @@ pub(super) struct EditorState {
     selected_cut: Option<usize>,
     /// Qué se está arrastrando en la línea de tiempo.
     timeline_drag: Option<TimelineDrag>,
+    /// Guía vertical cuando el ajuste magnético engancha.
+    snap_guide: Option<f64>,
     export: Option<ExportJob>,
     audio: Option<AudioPlayback>,
     exported: Option<PathBuf>,
@@ -112,6 +114,7 @@ impl EditorState {
             cut_drag: None,
             selected_cut: None,
             timeline_drag: None,
+            snap_guide: None,
             export: None,
             audio: None,
             exported: None,
@@ -502,7 +505,7 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
 /// Línea de tiempo con pistas separadas: anotaciones, cortes y recorte.
 fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration().max(0.1);
-    let row = 26.0;
+    let row = 28.0;
     let ruler = 18.0;
     let labels = 92.0;
     let width = ui.available_width();
@@ -568,7 +571,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             for (index, timed) in editor.strokes.iter().enumerate().rev() {
                 let left = to_x(timed.start);
                 let right = to_x(timed.end).max(left + 6.0);
-                if x >= left - 4.0 && x <= right + 4.0 {
+                if x >= left - 6.0 && x <= right + 6.0 {
                     hit = Some((index, from_x(x) - timed.start));
                     break;
                 }
@@ -583,7 +586,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 let right = to_x(editor.strokes[index].end).max(left + 6.0);
                 // Los clips estrechos se mueven enteros; los bordes solo en
                 // los suficientemente anchos.
-                let edge = if right - left >= 20.0 { 7.0 } else { 0.0 };
+                let edge = if right - left >= 20.0 { 8.0 } else { 0.0 };
                 if edge > 0.0 && (x - left).abs() < edge {
                     Some(TimelineDrag::ResizeStart(index))
                 } else if edge > 0.0 && (x - right).abs() < edge {
@@ -607,7 +610,26 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             let target = editor.playhead;
             seek_to(editor, ui.ctx(), target);
         }
+        editor.snap_guide = None;
         editor.timeline_drag = None;
+    }
+    if strokes_response.clicked()
+        && let Some(position) = strokes_response.interact_pointer_pos()
+    {
+        let x = position.x;
+        if (x - playhead_x).abs() <= 6.0 {
+            let target = from_x(x);
+            seek_to(editor, ui.ctx(), target);
+        } else {
+            editor.selected = editor.strokes.iter().rposition(|timed| {
+                let left = to_x(timed.start);
+                let right = to_x(timed.end).max(left + 6.0);
+                x >= left - 6.0 && x <= right + 6.0
+            });
+            if editor.selected.is_some() {
+                editor.selected_cut = None;
+            }
+        }
     }
 
     // Pista de cortes: con el modo Cortar se marca un tramo; si no, se elige.
@@ -650,7 +672,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 for (index, cut) in editor.cuts.iter().enumerate().rev() {
                     let left = to_x(cut.start);
                     let right = to_x(cut.end).max(left + 6.0);
-                    if x >= left - 4.0 && x <= right + 4.0 {
+                    if x >= left - 6.0 && x <= right + 6.0 {
                         hit = Some((index, left, right));
                         break;
                     }
@@ -659,7 +681,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                     push_undo(editor);
                     editor.selected_cut = Some(index);
                     editor.selected = None;
-                    let edge = if right - left >= 20.0 { 7.0 } else { 0.0 };
+                    let edge = if right - left >= 20.0 { 8.0 } else { 0.0 };
                     editor.timeline_drag = if edge > 0.0 && (x - left).abs() < edge {
                         Some(TimelineDrag::ResizeCutStart(index))
                     } else if edge > 0.0 && (x - right).abs() < edge {
@@ -748,6 +770,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             let target = editor.playhead;
             seek_to(editor, ui.ctx(), target);
         }
+        editor.snap_guide = None;
         editor.timeline_drag = None;
     }
 
@@ -801,6 +824,8 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     }
 
     // ----- Dibujo -----
+    let hover_stroke_x = strokes_response.hover_pos().map(|position| position.x);
+    let hover_cut_x = cuts_response.hover_pos().map(|position| position.x);
     // Recortado a la zona de pistas: al hacer zoom nada se sale de su sitio.
     let painter = ui.painter().with_clip_rect(area);
     for (index, label) in ["Anotaciones", "Cortes", "Recorte"].iter().enumerate() {
@@ -852,67 +877,85 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let strokes_lane = lane(0);
     for (index, timed) in editor.strokes.iter().enumerate() {
         let left = to_x(timed.start);
+        let right = to_x(timed.end).max(left + 6.0);
+        let hovered = hover_stroke_x.is_some_and(|x| x >= left - 6.0 && x <= right + 6.0);
         let block = Rect::from_min_max(
             egui::pos2(left, strokes_lane.top() + 5.0),
-            egui::pos2(to_x(timed.end).max(left + 6.0), strokes_lane.bottom() - 5.0),
+            egui::pos2(right, strokes_lane.bottom() - 5.0),
         );
         let color = Color32::from_rgb(
             timed.stroke.color[0],
             timed.stroke.color[1],
             timed.stroke.color[2],
         );
+        let selected = editor.selected == Some(index);
         painter.rect_filled(
             block,
             Rounding::same(3.0),
-            color.gamma_multiply(if editor.selected == Some(index) {
+            color.gamma_multiply(if selected {
                 1.0
+            } else if hovered {
+                0.85
             } else {
                 0.6
             }),
         );
-        if editor.selected == Some(index) {
+        if selected {
             painter.rect_stroke(
                 block,
                 Rounding::same(3.0),
                 PaintStroke::new(1.0_f32, theme::text()),
             );
         }
-        for x in [block.left(), block.right()] {
-            painter.rect_filled(
-                Rect::from_center_size(
-                    egui::pos2(x, block.center().y),
-                    egui::vec2(3.0, block.height()),
-                ),
-                Rounding::same(1.0),
-                theme::text(),
-            );
+        // Agarre en los bordes al pasar por encima o al seleccionar.
+        if selected || hovered {
+            for x in [block.left(), block.right()] {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        egui::pos2(x, block.center().y),
+                        egui::vec2(3.0, block.height()),
+                    ),
+                    Rounding::same(1.0),
+                    theme::text().gamma_multiply(if selected { 1.0 } else { 0.6 }),
+                );
+            }
         }
     }
 
     // Cortes.
     let cuts_lane = lane(1);
     for (index, cut) in editor.cuts.iter().enumerate() {
+        let left = to_x(cut.start);
+        let right = to_x(cut.end).max(left + 6.0);
+        let hovered = hover_cut_x.is_some_and(|x| x >= left - 6.0 && x <= right + 6.0);
         let band = Rect::from_min_max(
-            egui::pos2(to_x(cut.start), cuts_lane.top() + 5.0),
-            egui::pos2(to_x(cut.end), cuts_lane.bottom() - 5.0),
+            egui::pos2(left, cuts_lane.top() + 5.0),
+            egui::pos2(right, cuts_lane.bottom() - 5.0),
         );
-        painter.rect_filled(band, Rounding::same(3.0), theme::rec().gamma_multiply(0.45));
-        if editor.selected_cut == Some(index) {
+        let selected = editor.selected_cut == Some(index);
+        painter.rect_filled(
+            band,
+            Rounding::same(3.0),
+            theme::rec().gamma_multiply(if hovered { 0.6 } else { 0.45 }),
+        );
+        if selected {
             painter.rect_stroke(
                 band,
                 Rounding::same(3.0),
                 PaintStroke::new(1.0_f32, theme::rec()),
             );
         }
-        for x in [band.left(), band.right()] {
-            painter.rect_filled(
-                Rect::from_center_size(
-                    egui::pos2(x, band.center().y),
-                    egui::vec2(3.0, band.height()),
-                ),
-                Rounding::same(1.0),
-                theme::rec(),
-            );
+        if selected || hovered {
+            for x in [band.left(), band.right()] {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        egui::pos2(x, band.center().y),
+                        egui::vec2(3.0, band.height()),
+                    ),
+                    Rounding::same(1.0),
+                    theme::rec().gamma_multiply(if selected { 1.0 } else { 0.6 }),
+                );
+            }
         }
     }
     if let Some((a, b)) = editor.cut_drag {
@@ -935,6 +978,16 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         Rounding::same(3.0),
         theme::teal(),
     );
+    if let Some(guide) = editor.snap_guide {
+        let guide_x = to_x(guide);
+        painter.line_segment(
+            [
+                egui::pos2(guide_x, area.top()),
+                egui::pos2(guide_x, area.bottom()),
+            ],
+            PaintStroke::new(1.0_f32, theme::amber()),
+        );
+    }
 }
 
 fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
@@ -1536,6 +1589,7 @@ fn zoom_by(editor: &mut EditorState, factor: f64) {
 /// Aplica el arrastre en curso sobre trazos o recorte.
 fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64, snap: f64) {
     // Ajuste magnético en los movimientos y estirados.
+    let raw_seconds = seconds;
     let seconds = match editor.timeline_drag {
         Some(
             TimelineDrag::MoveStroke(..)
@@ -1547,6 +1601,7 @@ fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64, sn
         ) => snap_seconds(editor, seconds, snap),
         _ => seconds,
     };
+    editor.snap_guide = (seconds != raw_seconds).then_some(seconds);
     match editor.timeline_drag {
         Some(TimelineDrag::Playhead) => {
             editor.playhead = seconds.clamp(editor.trim_start, editor.trim_end);
