@@ -68,12 +68,12 @@ fn main() -> eframe::Result {
                             println!(
                                 "Fotograma: {:?} · {} bytes RGBA",
                                 frame.timestamp,
-                                frame.rgba.len()
+                                frame.to_rgba().len()
                             );
                             let png = path.with_extension("frame.png");
                             let _ = image::save_buffer(
                                 &png,
-                                &frame.rgba,
+                                &frame.to_rgba(),
                                 decoder.info.width,
                                 decoder.info.height,
                                 image::ColorType::Rgba8,
@@ -161,6 +161,7 @@ fn main() -> eframe::Result {
             strokes: vec![stroke],
             cuts: cut.into_iter().collect(),
             progress,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }) {
             Ok(path) => println!("OK {}", path.display()),
             Err(error) => println!("ERROR {error:#}"),

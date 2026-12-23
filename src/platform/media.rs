@@ -47,29 +47,61 @@ pub struct VideoInfo {
     pub channels: u32,
 }
 
-/// Fotograma decodificado.
+/// Fotograma decodificado: búfer RGB32 (BGRA en memoria) tal cual lo entrega
+/// Media Foundation, con su stride.
 pub struct VideoFrame {
     pub timestamp: Duration,
-    /// Arriba a abajo, RGBA.
-    pub rgba: Vec<u8>,
+    data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    stride: i32,
 }
 
 impl VideoFrame {
-    /// BGRA de abajo arriba, el formato que espera el encoder.
-    pub fn bgra_bottom_up(&self, width: u32, height: u32) -> Vec<u8> {
-        let row = width as usize * 4;
-        let mut out = vec![0u8; row * height as usize];
-        for y in 0..height as usize {
-            let source = y * row;
-            let target = (height as usize - 1 - y) * row;
-            for x in 0..width as usize {
-                let i = source + x * 4;
-                let o = target + x * 4;
-                out[o] = self.rgba[i + 2];
-                out[o + 1] = self.rgba[i + 1];
-                out[o + 2] = self.rgba[i];
+    /// Arriba a abajo, RGBA (solo para la vista previa).
+    pub fn to_rgba(&self) -> Vec<u8> {
+        let row = self.width as usize * 4;
+        let stride = self.stride.unsigned_abs() as usize;
+        let mut out = vec![0u8; row * self.height as usize];
+        for y in 0..self.height as usize {
+            let source_y = if self.stride >= 0 {
+                y
+            } else {
+                self.height as usize - 1 - y
+            };
+            let source = source_y * stride;
+            if source + row > self.data.len() {
+                break;
+            }
+            let input = &self.data[source..source + row];
+            let target = y * row;
+            for x in 0..self.width as usize {
+                let i = x * 4;
+                let o = target + i;
+                out[o] = input[i + 2];
+                out[o + 1] = input[i + 1];
+                out[o + 2] = input[i];
                 out[o + 3] = 255;
             }
+        }
+        out
+    }
+
+    /// BGRA de abajo arriba, el formato que espera el encoder: solo hay que
+    /// invertir las filas (el dato ya es BGRA).
+    pub fn to_bgra_bottom_up(&self) -> Vec<u8> {
+        let row = self.width as usize * 4;
+        let stride = self.stride.unsigned_abs() as usize;
+        let height = self.height as usize;
+        let mut out = vec![0u8; row * height];
+        for y in 0..height {
+            let source_y = if self.stride >= 0 { y } else { height - 1 - y };
+            let source = source_y * stride;
+            if source + row > self.data.len() {
+                continue;
+            }
+            let target = (height - 1 - y) * row;
+            out[target..target + row].copy_from_slice(&self.data[source..source + row]);
         }
         out
     }
@@ -303,36 +335,13 @@ fn convert_frame(
     stride: i32,
     timestamp: Duration,
 ) -> VideoFrame {
-    let row_bytes = width as usize * 4;
-    let stride_abs = stride.unsigned_abs() as usize;
-    let mut rgba = vec![0u8; row_bytes * height as usize];
-    for y in 0..height as usize {
-        // Estride positivo = arriba abajo; negativo = abajo arriba.
-        let source_y = if stride >= 0 {
-            y
-        } else {
-            height as usize - 1 - y
-        };
-        let source_start = source_y * stride_abs;
-        if source_start >= data.len() {
-            continue;
-        }
-        let source_end = (source_start + row_bytes).min(data.len());
-        let row = &data[source_start..source_end];
-        let dest = y * row_bytes;
-        for x in 0..width as usize {
-            let i = x * 4;
-            if i + 3 >= row.len() {
-                break;
-            }
-            let o = dest + i;
-            rgba[o] = row[i + 2];
-            rgba[o + 1] = row[i + 1];
-            rgba[o + 2] = row[i];
-            rgba[o + 3] = 255;
-        }
+    VideoFrame {
+        timestamp,
+        data: data.to_vec(),
+        width,
+        height,
+        stride,
     }
-    VideoFrame { timestamp, rgba }
 }
 
 /// Trazo con su ventana temporal (segundos del vídeo original).
@@ -351,6 +360,8 @@ pub struct ExportOptions {
     pub end: f64,
     pub strokes: Vec<TimedStroke>,
     pub progress: Arc<AtomicU32>,
+    /// Bandera para cancelar la exportación en curso.
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Re-codifica la grabación aplicando los trazos activos en cada instante.
@@ -383,7 +394,13 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
     let cuts = crate::domain::edit::normalize(&options.cuts);
     let total = ((options.end - options.start) - crate::domain::edit::total_length(&cuts)).max(0.1);
 
+    let mut last: Option<Vec<u8>> = None;
     loop {
+        if options.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = encoder.finish();
+            let _ = std::fs::remove_file(&temp);
+            return Err(anyhow!("Exportación cancelada"));
+        }
         match decoder.next_sample() {
             Ok(Sample::Video(frame)) => {
                 let ticks = frame.timestamp.as_nanos() as i64 / 100;
@@ -398,7 +415,7 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
                     // Tramo cortado: no se codifica.
                     continue;
                 };
-                let mut buffer = frame.bgra_bottom_up(width, height);
+                let mut buffer = frame.to_bgra_bottom_up();
                 for timed in &options.strokes {
                     if seconds >= timed.start && seconds <= timed.end {
                         crate::platform::recorder::draw_stroke(
@@ -409,9 +426,15 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
                         );
                     }
                 }
+                // Los fotogramas idénticos no aportan nada: el anterior se
+                // mantiene hasta el siguiente timestamp.
+                if last.as_deref() == Some(buffer.as_slice()) {
+                    continue;
+                }
                 encoder
                     .send_frame_buffer(&buffer, (output_seconds * 10_000_000.0) as i64)
                     .map_err(|error| anyhow!("Error al codificar la edición: {error}"))?;
+                last = Some(buffer);
                 let percent = ((output_seconds - options.start) / total * 100.0).clamp(0.0, 100.0);
                 options.progress.store(percent as u32, Ordering::Relaxed);
             }

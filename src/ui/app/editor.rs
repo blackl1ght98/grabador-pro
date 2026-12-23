@@ -41,6 +41,7 @@ enum TimelineDrag {
 
 struct ExportJob {
     progress: Arc<AtomicU32>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     receiver: Receiver<Result<PathBuf, String>>,
 }
 
@@ -331,6 +332,9 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(job) = &editor.export {
                 let progress = job.progress.load(Ordering::Relaxed) as f32 / 100.0;
+                if widgets::ghost_button(ui, "Cancelar", true).clicked() {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
                 ui.add(
                     egui::ProgressBar::new(progress)
                         .desired_width(180.0)
@@ -1126,7 +1130,7 @@ fn advance_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
         match sample {
             Ok(Sample::Video(frame)) => {
                 let timestamp = frame.timestamp.as_secs_f64();
-                latest = Some(frame.rgba);
+                latest = Some(frame.to_rgba());
                 decoded += 1;
                 editor.frame_time = timestamp;
                 if timestamp >= target {
@@ -1216,6 +1220,7 @@ fn upload_frame(editor: &mut EditorState, ctx: &egui::Context, rgba: Vec<u8>) {
 
 fn start_export(editor: &mut EditorState) {
     let progress = Arc::new(AtomicU32::new(0));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (sender, receiver) = std::sync::mpsc::channel();
     let stem = editor
         .path
@@ -1240,6 +1245,7 @@ fn start_export(editor: &mut EditorState) {
             })
             .collect(),
         progress: progress.clone(),
+        cancel: cancel.clone(),
     };
     editor.playing = false;
     editor.exported = None;
@@ -1248,7 +1254,11 @@ fn start_export(editor: &mut EditorState) {
         let result = media::export(options).map_err(|error| format!("{error:#}"));
         let _ = sender.send(result);
     });
-    editor.export = Some(ExportJob { progress, receiver });
+    editor.export = Some(ExportJob {
+        progress,
+        cancel,
+        receiver,
+    });
 }
 
 /// Dibuja un trazo sobre la imagen de la vista previa.
