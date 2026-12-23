@@ -247,6 +247,10 @@ pub(super) fn upload_webcam_preview(
             rgba.extend_from_slice(&[frame.bgra[i + 2], frame.bgra[i + 1], frame.bgra[i], 255]);
         }
     }
+    // Un fotograma incompleto no debe romper la textura.
+    if rgba.len() != target_width * target_height * 4 {
+        return;
+    }
     let image = egui::ColorImage::from_rgba_unmultiplied([target_width, target_height], &rgba);
     match texture {
         Some(handle) => handle.set(image, egui::TextureOptions::LINEAR),

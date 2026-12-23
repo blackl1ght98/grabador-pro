@@ -90,7 +90,7 @@ fn camera_loop(
     let mut raw: Vec<u8> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         match read_frame(&reader, width, height, stride, &mut raw) {
-            Ok(Some(bgra)) => {
+            Ok(Some(bgra)) if !bgra.is_empty() => {
                 *frame.lock().unwrap() = Some(crate::domain::webcam::WebcamFrame {
                     width,
                     height,
@@ -98,6 +98,7 @@ fn camera_loop(
                 });
             }
             Ok(None) => break,
+            Ok(Some(_)) => continue,
             Err(_) => {
                 thread::sleep(std::time::Duration::from_millis(200));
             }
