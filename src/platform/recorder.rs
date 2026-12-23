@@ -104,6 +104,8 @@ pub struct RecorderConfig {
     pub noise_suppression: bool,
     /// Dibuja un anillo al hacer clic durante la grabación.
     pub highlight_clicks: bool,
+    /// Superpone la webcam en la esquina inferior derecha.
+    pub webcam: bool,
 }
 
 /// Estado compartido entre la interfaz, el hilo de captura y el de audio.
@@ -149,6 +151,8 @@ pub struct Shared {
     pub clicks: Mutex<Vec<(Instant, (i32, i32))>>,
     /// Anillos realmente pintados (diagnóstico).
     pub painted_clicks: AtomicU64,
+    /// Último fotograma de la webcam, si está activa.
+    pub camera: Option<Arc<Mutex<Option<super::camera::CameraFrame>>>>,
 }
 
 impl Shared {
@@ -246,6 +250,17 @@ fn flip_rows(data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
 }
 
 impl CaptureHandler {
+    /// Compone el último fotograma de la webcam en la esquina inferior derecha.
+    fn paint_webcam(&mut self, width: u32, height: u32) {
+        let Some(camera) = &self.shared.camera else {
+            return;
+        };
+        let frame = camera.lock().unwrap().clone();
+        if let Some(frame) = frame {
+            draw_pip(&mut self.flip_buffer, width, height, &frame);
+        }
+    }
+
     /// Dibuja los anillos de los clics recientes sobre el búfer actual.
     fn paint_clicks(&mut self, width: u32, height: u32) {
         if !self.shared.highlight_clicks {
@@ -389,6 +404,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         }
 
         let preview_due = self.last_preview.elapsed() >= self.shared.preview_interval;
+        let webcam = self.shared.camera.is_some();
 
         if let Some(region) = self.shared.region {
             // Ruta con recorte: copiamos solo la zona a CPU y la enviamos como
@@ -422,6 +438,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             }
             flip_rows(data, width, height, &mut self.flip_buffer);
             self.paint_clicks(width, height);
+            self.paint_webcam(width, height);
 
             let mut slot = self.shared.encoder.lock().unwrap();
             if let Some(encoder) = slot.as_mut()
@@ -437,7 +454,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             }
         } else {
             let shift = self.shared.pause_shift_100ns();
-            if shift > 0 || self.shared.highlight_clicks {
+            if shift > 0 || self.shared.highlight_clicks || webcam {
                 // Después de una pausa el video se corta igual que el audio:
                 // el timestamp se desplaza y se envía por la ruta de búfer,
                 // que permite fijarlo.
@@ -464,6 +481,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 }
                 flip_rows(data, width, height, &mut self.flip_buffer);
                 self.paint_clicks(width, height);
+                self.paint_webcam(width, height);
 
                 let mut slot = self.shared.encoder.lock().unwrap();
                 if let Some(encoder) = slot.as_mut()
@@ -513,6 +531,7 @@ pub struct Recorder {
     audio_thread: Option<JoinHandle<()>>,
     watchdog_thread: Option<JoinHandle<()>>,
     click_thread: Option<JoinHandle<()>>,
+    camera: Option<super::camera::CameraCapture>,
 }
 
 impl Recorder {
@@ -579,6 +598,20 @@ impl Recorder {
             std::fs::create_dir_all(parent)?;
         }
 
+        // Webcam opcional: si no hay cámara, se graba sin ella.
+        let camera = if config.webcam && !config.screenshot_mode {
+            match super::camera::CameraCapture::start() {
+                Ok(capture) => Some(capture),
+                Err(error) => {
+                    diag!("Webcam no disponible: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let camera_shared = camera.as_ref().map(|camera| camera.shared());
+
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             capture_alive: AtomicBool::new(false),
@@ -612,6 +645,7 @@ impl Recorder {
             capture_origin,
             clicks: Mutex::new(Vec::new()),
             painted_clicks: AtomicU64::new(0),
+            camera: camera_shared,
         });
 
         diag!(
@@ -733,6 +767,7 @@ impl Recorder {
             audio_thread,
             watchdog_thread,
             click_thread,
+            camera,
         })
     }
 
@@ -923,6 +958,7 @@ impl Recorder {
             microphone_device: None,
             noise_suppression: false,
             highlight_clicks: false,
+            webcam: false,
         })
     }
 }
@@ -946,6 +982,7 @@ impl From<&RecordingRequest> for RecorderConfig {
             microphone_device: request.microphone_device.clone(),
             noise_suppression: request.noise_suppression,
             highlight_clicks: request.highlight_clicks,
+            webcam: request.webcam,
         }
     }
 }
@@ -1157,5 +1194,86 @@ mod tests {
         let clicks = [(Instant::now() - Duration::from_millis(900), (100, 60))];
         draw_clicks(&mut old, width, height, (0, 0), &clicks);
         assert!(old.iter().all(|byte| *byte == 0));
+    }
+}
+
+/// Dibuja la webcam como PiP en la esquina inferior derecha (BGRA de abajo
+/// arriba).
+fn draw_pip(buffer: &mut [u8], width: u32, height: u32, camera: &super::camera::CameraFrame) {
+    if camera.width == 0 || camera.height == 0 {
+        return;
+    }
+    let margin = (width as f32 * 0.02).max(8.0) as u32;
+    let max_width = width.saturating_sub(margin * 2).max(8);
+    let target_h = (height as f32 * 0.22).max(48.0) as u32;
+    let target_w =
+        ((target_h as f32 * camera.width as f32 / camera.height as f32) as u32).clamp(8, max_width);
+    let target_h = ((target_w as f32 * camera.height as f32 / camera.width as f32) as u32).max(8);
+    let x0 = width.saturating_sub(margin + target_w);
+    let y0 = height.saturating_sub(margin + target_h);
+    for ty in 0..target_h {
+        for tx in 0..target_w {
+            let sx = (tx as u64 * camera.width as u64 / target_w as u64) as u32;
+            let sy = (ty as u64 * camera.height as u64 / target_h as u64) as u32;
+            let si = ((sy * camera.width + sx) * 4) as usize;
+            if si + 3 >= camera.bgra.len() {
+                continue;
+            }
+            let x = x0 + tx;
+            let y = y0 + ty;
+            let by = height - 1 - y;
+            let di = ((by * width + x) * 4) as usize;
+            if di + 3 >= buffer.len() {
+                continue;
+            }
+            buffer[di..di + 3].copy_from_slice(&camera.bgra[si..si + 3]);
+        }
+    }
+    // Borde blanco.
+    let border = 2u32;
+    let bx0 = x0.saturating_sub(border);
+    let by0 = y0.saturating_sub(border);
+    let bx1 = (x0 + target_w + border).min(width - 1);
+    let by1 = (y0 + target_h + border).min(height - 1);
+    for y in by0..=by1 {
+        let by = height - 1 - y;
+        for x in bx0..=bx1 {
+            let inside = x >= x0 && x < x0 + target_w && y >= y0 && y < y0 + target_h;
+            if inside {
+                continue;
+            }
+            let index = ((by * width + x) * 4) as usize;
+            if index + 3 >= buffer.len() {
+                continue;
+            }
+            buffer[index] = 255;
+            buffer[index + 1] = 255;
+            buffer[index + 2] = 255;
+        }
+    }
+}
+
+#[cfg(test)]
+mod pip_tests {
+    use super::*;
+
+    #[test]
+    fn dibuja_webcam_en_la_esquina() {
+        let width = 100u32;
+        let height = 100u32;
+        let mut buffer = vec![0u8; (width * height * 4) as usize];
+        let camera = super::super::camera::CameraFrame {
+            width: 8,
+            height: 8,
+            bgra: [0u8, 0, 255, 255].repeat(64),
+        };
+        draw_pip(&mut buffer, width, height, &camera);
+        // Dentro del PiP (esquina inferior derecha de la imagen) hay rojo.
+        let (image_x, image_y) = (50usize, 50usize);
+        let by = height as usize - 1 - image_y;
+        let index = (by * width as usize + image_x) * 4;
+        assert!(buffer[index + 2] > 0, "rojo dentro del PiP");
+        // La esquina opuesta sigue intacta.
+        assert_eq!(buffer[0], 0);
     }
 }

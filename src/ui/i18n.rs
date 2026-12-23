@@ -124,6 +124,9 @@ fn english(text: &str) -> Option<&'static str> {
             "Supports {fecha} and {hora} (or {date} and {time})."
         }
         "Carpeta" => "Folder",
+        "Superpone la cámara en la esquina inferior derecha." => {
+            "Overlays the camera in the bottom-right corner."
+        }
         "Editor" => "Editor",
         "Cargando vista previa…" => "Loading preview…",
         "Reproducir" => "Play",

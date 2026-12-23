@@ -24,6 +24,8 @@ pub struct RecordingRequest {
     pub noise_suppression: bool,
     /// Dibuja un anillo al hacer clic.
     pub highlight_clicks: bool,
+    /// Superpone la webcam.
+    pub webcam: bool,
 }
 
 /// Miniatura RGBA lista para mostrar en la interfaz.

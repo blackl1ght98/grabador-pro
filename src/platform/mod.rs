@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod autostart;
+pub mod camera;
 pub mod config_store;
 pub mod diagnostics;
 pub mod media;

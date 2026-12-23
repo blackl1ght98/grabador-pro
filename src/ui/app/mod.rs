@@ -172,6 +172,8 @@ pub struct App {
     noise_suppression: bool,
     /// Dibuja un anillo en cada clic durante la grabación.
     highlight_clicks: bool,
+    /// Superpone la webcam en la grabación.
+    webcam: bool,
     /// Archivos temporales de grabaciones interrumpidas.
     recoverable: Vec<PathBuf>,
     /// Último fotograma de la vista previa, para la miniatura del historial.
@@ -387,6 +389,7 @@ impl App {
             filename_template: config.filename_template,
             noise_suppression: config.noise_suppression,
             highlight_clicks: config.highlight_clicks,
+            webcam: config.webcam,
             recoverable: Vec::new(),
             last_preview: None,
             history_textures: std::collections::HashMap::new(),
@@ -453,6 +456,7 @@ impl App {
             filename_template: self.filename_template.clone(),
             noise_suppression: self.noise_suppression,
             highlight_clicks: self.highlight_clicks,
+            webcam: self.webcam,
         };
         self.config_repository.save(&config);
     }
@@ -684,6 +688,7 @@ impl App {
             },
             noise_suppression: self.noise_suppression,
             highlight_clicks: self.highlight_clicks,
+            webcam: self.webcam,
         };
         match RecordingSession::start(self.engine.as_ref(), request) {
             Ok(session) => {

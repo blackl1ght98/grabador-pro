@@ -258,6 +258,7 @@ fn main() -> eframe::Result {
             .and_then(|value| value.parse::<u64>().ok());
         let capture_microphone = args.iter().any(|a| a == "--mic");
         let highlight_clicks = args.iter().any(|a| a == "--highlight-clicks");
+        let webcam = args.iter().any(|a| a == "--webcam");
         headless_record(
             seconds,
             output,
@@ -269,6 +270,7 @@ fn main() -> eframe::Result {
             pause_seconds,
             capture_microphone,
             highlight_clicks,
+            webcam,
         );
         return Ok(());
     }
@@ -358,6 +360,7 @@ fn headless_record(
     pause_seconds: Option<u64>,
     capture_microphone: bool,
     highlight_clicks: bool,
+    webcam: bool,
 ) {
     let config = platform::recorder::RecorderConfig {
         monitor_index: 0,
@@ -379,6 +382,7 @@ fn headless_record(
         capture_microphone,
         microphone_device: None,
         highlight_clicks,
+        webcam,
         noise_suppression: false,
     };
     match platform::recorder::Recorder::start(config) {

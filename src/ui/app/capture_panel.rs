@@ -287,6 +287,23 @@ impl App {
                         );
                     }
                 });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(i18n::rich_text("Webcam").size(13.0).color(theme::text()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut on = self.webcam;
+                        widgets::toggle(ui, &mut on);
+                        if on != self.webcam {
+                            self.webcam = on;
+                            self.save_config();
+                        }
+                    });
+                });
+                ui.label(
+                    i18n::rich_text("Superpone la cámara en la esquina inferior derecha.")
+                        .size(11.0)
+                        .color(theme::dim()),
+                );
                 if self.area_mode() == AreaMode::Window {
                     ui.add_space(6.0);
                     self.window_selector(ui);

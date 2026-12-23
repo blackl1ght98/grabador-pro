@@ -330,6 +330,8 @@ pub struct Config {
     pub noise_suppression: bool,
     /// Dibuja un anillo en cada clic durante la grabación.
     pub highlight_clicks: bool,
+    /// Superpone la webcam en la esquina inferior derecha.
+    pub webcam: bool,
 }
 
 impl Default for Config {
@@ -361,6 +363,7 @@ impl Default for Config {
             filename_template: "Grabacion {fecha} {hora}".to_owned(),
             noise_suppression: false,
             highlight_clicks: false,
+            webcam: false,
         }
     }
 }
@@ -443,6 +446,7 @@ impl Config {
                 "plantilla_nombre" => config.filename_template = value.to_owned(),
                 "suprimir_ruido" => config.noise_suppression = value == "1",
                 "resaltar_clics" => config.highlight_clicks = value == "1",
+                "webcam" => config.webcam = value == "1",
                 _ => {}
             }
         }
@@ -513,6 +517,7 @@ impl Config {
             "resaltar_clics={}\n",
             u8::from(self.highlight_clicks)
         ));
+        text.push_str(&format!("webcam={}\n", u8::from(self.webcam)));
         text
     }
 }
@@ -559,6 +564,7 @@ mod tests {
             filename_template: "Demo {hora}".to_owned(),
             noise_suppression: true,
             highlight_clicks: true,
+            webcam: true,
         };
         let loaded = Config::from_text(&config.to_text());
         assert_eq!(loaded.shortcut, config.shortcut);
@@ -587,5 +593,6 @@ mod tests {
         assert_eq!(loaded.filename_template, "Demo {hora}");
         assert!(loaded.noise_suppression);
         assert!(loaded.highlight_clicks);
+        assert!(loaded.webcam);
     }
 }
