@@ -23,9 +23,10 @@ use windows_sys::Win32::{
 use crate::{
     application::{
         ports::{
-            AudioDeviceCatalog, AutostartService, ConfigRepository, DiagnosticsService,
-            MicLevelMonitor, MicLevelService, MonitorCatalog, RecordingBackend, RecordingEngine,
-            ReleaseInfo, ScreenshotService, TrayService, UpdateService, WindowCatalog,
+            AudioDeviceCatalog, AutostartService, CameraCatalog, ConfigRepository,
+            DiagnosticsService, MicLevelMonitor, MicLevelService, MonitorCatalog, RecordingBackend,
+            RecordingEngine, ReleaseInfo, ScreenshotService, TrayService, UpdateService,
+            WindowCatalog,
         },
         recording::RecordingSession,
     },
@@ -65,6 +66,7 @@ pub struct Services {
     pub autostart: Box<dyn AutostartService>,
     pub diagnostics: Box<dyn DiagnosticsService>,
     pub mic_level: Box<dyn MicLevelService>,
+    pub cameras: Box<dyn CameraCatalog>,
 }
 
 /// Texto sobre fondos oscuros fijos (chips y avisos encima del video).
@@ -87,6 +89,8 @@ pub struct App {
     autostart_service: Box<dyn AutostartService>,
     diagnostics: Box<dyn DiagnosticsService>,
     mic_level: Box<dyn MicLevelService>,
+    cameras: Box<dyn CameraCatalog>,
+    camera_names: Vec<String>,
     monitors: Vec<MonitorInfo>,
     monitor_index: usize,
     fps: u32,
@@ -280,8 +284,10 @@ impl App {
             autostart: autostart_service,
             diagnostics,
             mic_level,
+            cameras,
         } = services;
         let config = config_repository.load();
+        let camera_names = cameras.list();
         crate::ui::i18n::set(crate::ui::i18n::Lang::from_code(&config.language));
         theme::set_light(config.light_theme);
         theme::setup(&cc.egui_ctx);
@@ -302,6 +308,8 @@ impl App {
             autostart_service,
             diagnostics,
             mic_level,
+            cameras,
+            camera_names,
             monitors: monitor_catalog.list(),
             monitor_index: 0,
             fps: config.fps,

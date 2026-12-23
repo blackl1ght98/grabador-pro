@@ -297,13 +297,30 @@ impl App {
                             self.webcam = on;
                             self.save_config();
                         }
+                        ui.add_space(8.0);
+                        if widgets::ghost_button(ui, "Probar", true).clicked() {
+                            self.camera_names = self.cameras.list();
+                            let message = match self.cameras.probe() {
+                                Ok(message) => message,
+                                Err(error) => format!("{error:#}"),
+                            };
+                            self.notice = Some((message, Instant::now()));
+                        }
                     });
                 });
-                ui.label(
-                    i18n::rich_text("Superpone la cámara en la esquina inferior derecha.")
-                        .size(11.0)
-                        .color(theme::dim()),
-                );
+                let camera_list = if self.camera_names.is_empty() {
+                    i18n::t("No se detectan cámaras").to_owned()
+                } else {
+                    self.camera_names.join(" · ")
+                };
+                ui.label(i18n::rich_text(camera_list).size(10.5).color(theme::dim()));
+                if self.webcam {
+                    ui.label(
+                        i18n::rich_text("Superpone la cámara en la esquina inferior derecha.")
+                            .size(11.0)
+                            .color(theme::dim()),
+                    );
+                }
                 if self.area_mode() == AreaMode::Window {
                     ui.add_space(6.0);
                     self.window_selector(ui);

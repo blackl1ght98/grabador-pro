@@ -192,6 +192,19 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    if args.iter().any(|a| a == "--camera-test") {
+        let cameras = platform::camera::list_cameras();
+        println!("Cámaras detectadas ({}):", cameras.len());
+        for camera in &cameras {
+            println!("  - {camera}");
+        }
+        match platform::camera::probe() {
+            Ok(message) => println!("{message}"),
+            Err(error) => println!("ERROR: {error:#}"),
+        }
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--list-windows") {
         for entry in platform::window_catalog::list() {
             println!("{}", entry.title);
@@ -310,6 +323,7 @@ fn main() -> eframe::Result {
         autostart: Box::new(platform::autostart::RegistryAutostart),
         diagnostics: Box::new(platform::diagnostics::FileDiagnostics),
         mic_level: Box::new(platform::audio::WasapiAudioDevices),
+        cameras: Box::new(platform::camera::SystemCameras),
     };
     eframe::run_native(
         "Grabador Pro",
@@ -340,6 +354,11 @@ fn selftest() {
         Err(e) => println!("Audio: ERROR {e:#}"),
     }
     let devices = platform::audio::list_render_devices();
+    let cameras = platform::camera::list_cameras();
+    println!("Cámaras de video ({}):", cameras.len());
+    for camera in cameras {
+        println!("  - {camera}");
+    }
     println!("Dispositivos de salida ({}):", devices.len());
     for device in devices {
         println!("  - {device}");

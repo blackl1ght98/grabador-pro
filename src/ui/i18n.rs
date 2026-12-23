@@ -127,6 +127,8 @@ fn english(text: &str) -> Option<&'static str> {
         "Superpone la cámara en la esquina inferior derecha." => {
             "Overlays the camera in the bottom-right corner."
         }
+        "Probar" => "Test",
+        "No se detectan cámaras" => "No cameras detected",
         "Editor" => "Editor",
         "Cargando vista previa…" => "Loading preview…",
         "Reproducir" => "Play",

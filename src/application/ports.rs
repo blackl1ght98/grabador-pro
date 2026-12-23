@@ -109,6 +109,13 @@ pub trait TrayService: Send + Sync {
     fn set_enabled(&self, enabled: bool);
 }
 
+/// Cámaras de vídeo del sistema.
+pub trait CameraCatalog: Send + Sync {
+    fn list(&self) -> Vec<String>;
+    /// Comprueba que la cámara entrega imagen.
+    fn probe(&self) -> anyhow::Result<String>;
+}
+
 /// Arranque automático con Windows.
 pub trait AutostartService: Send + Sync {
     fn is_enabled(&self) -> bool;
