@@ -11,22 +11,10 @@ use std::{
     time::Instant,
 };
 
-use crate::{
-    domain::annotation::{AnnotationTool, Stroke},
-    platform::media::{self, ExportOptions, Sample, TimedStroke, VideoDecoder, VideoInfo},
-};
-use eframe::egui::Stroke as PaintStroke;
+use crate::platform::media::{self, ExportOptions, Sample, VideoDecoder, VideoInfo};
 
 #[allow(unused_imports)]
 use super::*;
-
-/// Trazo colocado en la línea de tiempo.
-#[derive(Clone)]
-pub(super) struct EditorStroke {
-    stroke: Stroke,
-    start: f64,
-    end: f64,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportQuality {
@@ -58,9 +46,6 @@ impl ExportQuality {
 #[derive(Clone, Copy, PartialEq)]
 enum TimelineDrag {
     Playhead,
-    MoveStroke(usize, f64),
-    ResizeStart(usize),
-    ResizeEnd(usize),
     MoveCut(usize, f64),
     ResizeCutStart(usize),
     ResizeCutEnd(usize),
@@ -82,15 +67,7 @@ pub(super) struct EditorState {
     playhead: f64,
     playing: bool,
     last_tick: Instant,
-    strokes: Vec<EditorStroke>,
-    tool: AnnotationTool,
-    color: [u8; 3],
-    current: Option<Stroke>,
     maximized: bool,
-    /// Texto que se colocará con la herramienta Texto.
-    text_input: String,
-    text_size: f32,
-    dragging_text: Option<usize>,
     /// Calidad de la exportación.
     quality: ExportQuality,
     trim_start: f64,
@@ -98,8 +75,6 @@ pub(super) struct EditorState {
     /// Zoom de la línea de tiempo (1 = todo el vídeo) y desplazamiento.
     zoom: f64,
     view_start: f64,
-    /// Trazo seleccionado en la línea de tiempo o la lista.
-    selected: Option<usize>,
     /// Historial de cambios para deshacer/rehacer.
     undo: Vec<EditSnapshot>,
     redo: Vec<EditSnapshot>,
@@ -131,20 +106,12 @@ impl EditorState {
             playhead: 0.0,
             playing: false,
             last_tick: Instant::now(),
-            strokes: Vec::new(),
-            tool: AnnotationTool::Pen,
-            color: [255, 70, 84],
-            current: None,
             maximized: false,
-            text_input: String::new(),
-            text_size: 0.06,
-            dragging_text: None,
             quality: ExportQuality::Balanced,
             trim_start: 0.0,
             trim_end: 0.0,
             zoom: 1.0,
             view_start: 0.0,
-            selected: None,
             undo: Vec::new(),
             redo: Vec::new(),
             status: None,
@@ -211,7 +178,7 @@ impl App {
                 egui::Frame::none()
                     .fill(theme::panel())
                     .rounding(Rounding::same(16.0))
-                    .stroke(PaintStroke::new(1.0_f32, theme::line()))
+                    .stroke(Stroke::new(1.0_f32, theme::line()))
                     .inner_margin(egui::Margin::same(20.0)),
             )
             .show(ctx, |ui| {
@@ -227,7 +194,7 @@ impl App {
 fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     let mut close = false;
     // Atajos del editor: espacio reproducir/pausar, F8 deshacer, F9 exportar.
-    let (space, undo_key, redo_key, export_key, delete_key, split_key) = ui.input(|input| {
+    let (space, undo_key, redo_key, export_key, delete_key) = ui.input(|input| {
         let control = input.modifiers.ctrl;
         (
             input.key_pressed(egui::Key::Space),
@@ -237,7 +204,6 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
                 || (control && input.modifiers.shift && input.key_pressed(egui::Key::Z)),
             input.key_pressed(egui::Key::F9),
             input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace),
-            control && input.key_pressed(egui::Key::B),
         )
     });
     if space {
@@ -249,17 +215,9 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     if redo_key {
         redo(editor);
     }
-    if split_key {
-        split_at_playhead(editor);
-    }
-    if delete_key {
-        if editor.selected.is_some() || editor.selected_cut.is_some() {
-            push_undo(editor);
-        }
-        if let Some(index) = editor.selected {
-            editor.strokes.remove(index);
-            editor.selected = None;
-        } else if let Some(index) = editor.selected_cut {
+    if delete_key && editor.selected_cut.is_some() {
+        push_undo(editor);
+        if let Some(index) = editor.selected_cut {
             editor.cuts.remove(index);
             editor.selected_cut = None;
             editor.cuts = crate::domain::edit::normalize(&editor.cuts);
@@ -502,106 +460,6 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
             image_rect,
             egui::Image::new(egui::load::SizedTexture::new(texture.id(), size)),
         );
-
-        // Dibujo de anotaciones sobre la imagen.
-        let response = ui.interact(image_rect, ui.id().with("editor-dibujo"), Sense::drag());
-        let to_norm = |position: egui::Pos2| {
-            (
-                ((position.x - image_rect.left()) / image_rect.width()).clamp(0.0, 1.0),
-                ((position.y - image_rect.top()) / image_rect.height()).clamp(0.0, 1.0),
-            )
-        };
-        if response.drag_started()
-            && let Some(position) = response.interact_pointer_pos()
-        {
-            if editor.tool == AnnotationTool::Text {
-                // Coloca un título nuevo o mueve el seleccionado.
-                let anchor = to_norm(position);
-                let existing = editor.selected.filter(|index| {
-                    editor
-                        .strokes
-                        .get(*index)
-                        .is_some_and(|timed| timed.stroke.tool == AnnotationTool::Text)
-                });
-                push_undo(editor);
-                if let Some(index) = existing {
-                    editor.strokes[index].stroke.points = vec![anchor];
-                    editor.dragging_text = Some(index);
-                } else {
-                    let text = if editor.text_input.trim().is_empty() {
-                        i18n::t("Texto").to_owned()
-                    } else {
-                        editor.text_input.clone()
-                    };
-                    let start = editor.playhead;
-                    let end = (start + 3.0).min(editor.duration());
-                    editor.strokes.push(EditorStroke {
-                        stroke: Stroke {
-                            tool: AnnotationTool::Text,
-                            color: editor.color,
-                            width: editor.text_size,
-                            points: vec![anchor],
-                            text: Some(text),
-                        },
-                        start,
-                        end,
-                    });
-                    editor.selected = Some(editor.strokes.len() - 1);
-                    editor.dragging_text = Some(editor.strokes.len() - 1);
-                }
-            } else {
-                editor.current = Some(Stroke {
-                    tool: editor.tool,
-                    color: editor.color,
-                    width: 0.0035,
-                    points: vec![to_norm(position)],
-                    text: None,
-                });
-            }
-        }
-        if response.dragged()
-            && let Some(position) = response.interact_pointer_pos()
-        {
-            if let Some(index) = editor.dragging_text {
-                if let Some(timed) = editor.strokes.get_mut(index) {
-                    timed.stroke.points = vec![to_norm(position)];
-                }
-            } else if let Some(stroke) = &mut editor.current {
-                let point = to_norm(position);
-                let last = *stroke.points.last().unwrap();
-                let (dx, dy) = (point.0 - last.0, point.1 - last.1);
-                if (dx * dx + dy * dy).sqrt() > 0.003 {
-                    match stroke.tool {
-                        AnnotationTool::Pen => stroke.points.push(point),
-                        _ => {
-                            stroke.points.truncate(1);
-                            stroke.points.push(point);
-                        }
-                    }
-                }
-            }
-        }
-        if response.drag_stopped() {
-            editor.dragging_text = None;
-            if let Some(stroke) = editor.current.take()
-                && stroke.points.len() >= 2
-            {
-                let start = editor.playhead;
-                let end = (start + 3.0).min(editor.duration());
-                push_undo(editor);
-                editor.strokes.push(EditorStroke { stroke, start, end });
-            }
-        }
-
-        let painter = ui.painter();
-        for timed in &editor.strokes {
-            if editor.playhead >= timed.start && editor.playhead <= timed.end {
-                paint_stroke(painter, image_rect, &timed.stroke);
-            }
-        }
-        if let Some(stroke) = &editor.current {
-            paint_stroke(painter, image_rect, stroke);
-        }
     } else {
         ui.painter().text(
             rect.center(),
@@ -616,6 +474,7 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
 
 /// Línea de tiempo con recorte, trazos y cabezal.
 /// Línea de tiempo con pistas separadas: anotaciones, cortes y recorte.
+/// Línea de tiempo con pistas de cortes y recorte.
 fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration().max(0.1);
     let row = 28.0;
@@ -623,17 +482,17 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let labels = 92.0;
     let width = ui.available_width();
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, ruler + row * 3.0 + 6.0), Sense::hover());
+        ui.allocate_exact_size(egui::vec2(width, ruler + row * 2.0 + 6.0), Sense::hover());
     let area = Rect::from_min_max(egui::pos2(rect.left() + labels, rect.top()), rect.max);
     let span = duration / editor.zoom;
     editor.view_start = editor.view_start.clamp(0.0, (duration - span).max(0.0));
     let view_start = editor.view_start;
-    // Tolerancia del ajuste magnético: 6 px en segundos.
-    let snap = span / area.width().max(1.0) as f64 * 6.0;
     let to_x = |seconds: f64| area.left() + ((seconds - view_start) / span) as f32 * area.width();
     let from_x = |x: f32| {
         (view_start + ((x - area.left()) / area.width()) as f64 * span).clamp(0.0, duration)
     };
+    // Tolerancia del ajuste magnético: 6 px en segundos.
+    let snap = span / area.width().max(1.0) as f64 * 6.0;
     let lane = |index: usize| {
         Rect::from_min_size(
             egui::pos2(area.left(), area.top() + ruler + index as f32 * row),
@@ -645,18 +504,13 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
 
     // ----- Interacción -----
     let ruler_response = ui.interact(ruler_rect, ui.id().with("regla"), Sense::click_and_drag());
-    let strokes_response = ui.interact(
-        lane(0),
-        ui.id().with("pista-trazos"),
-        Sense::click_and_drag(),
-    );
     let cuts_response = ui.interact(
-        lane(1),
+        lane(0),
         ui.id().with("pista-cortes"),
         Sense::click_and_drag(),
     );
     let trim_response = ui.interact(
-        lane(2),
+        lane(1),
         ui.id().with("pista-recorte"),
         Sense::click_and_drag(),
     );
@@ -671,81 +525,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         seek_to(editor, ui.ctx(), target);
     }
 
-    // Pista de anotaciones: mover, estirar o seleccionar.
-    if strokes_response.drag_started()
-        && let Some(position) = strokes_response.interact_pointer_pos()
-    {
-        let x = position.x;
-        // El cabezal tiene prioridad y una zona de agarre generosa.
-        if (x - playhead_x).abs() <= 6.0 {
-            editor.timeline_drag = Some(TimelineDrag::Playhead);
-        } else {
-            let mut hit: Option<(usize, f64)> = None;
-            for (index, timed) in editor.strokes.iter().enumerate().rev() {
-                let left = to_x(timed.start);
-                let right = to_x(timed.end).max(left + 6.0);
-                if x >= left - 6.0 && x <= right + 6.0 {
-                    hit = Some((index, from_x(x) - timed.start));
-                    break;
-                }
-            }
-            if hit.is_some() {
-                push_undo(editor);
-            }
-            editor.timeline_drag = if let Some((index, offset)) = hit {
-                editor.selected = Some(index);
-                editor.selected_cut = None;
-                let left = to_x(editor.strokes[index].start);
-                let right = to_x(editor.strokes[index].end).max(left + 6.0);
-                // Los clips estrechos se mueven enteros; los bordes solo en
-                // los suficientemente anchos.
-                let edge = if right - left >= 20.0 { 8.0 } else { 0.0 };
-                if edge > 0.0 && (x - left).abs() < edge {
-                    Some(TimelineDrag::ResizeStart(index))
-                } else if edge > 0.0 && (x - right).abs() < edge {
-                    Some(TimelineDrag::ResizeEnd(index))
-                } else {
-                    Some(TimelineDrag::MoveStroke(index, offset))
-                }
-            } else {
-                editor.selected = None;
-                Some(TimelineDrag::Playhead)
-            };
-        }
-    }
-    if strokes_response.dragged()
-        && let Some(position) = strokes_response.interact_pointer_pos()
-    {
-        apply_timeline_drag(editor, from_x(position.x), duration, snap);
-    }
-    if strokes_response.drag_stopped() {
-        if editor.timeline_drag == Some(TimelineDrag::Playhead) {
-            let target = editor.playhead;
-            seek_to(editor, ui.ctx(), target);
-        }
-        editor.snap_guide = None;
-        editor.timeline_drag = None;
-    }
-    if strokes_response.clicked()
-        && let Some(position) = strokes_response.interact_pointer_pos()
-    {
-        let x = position.x;
-        if (x - playhead_x).abs() <= 6.0 {
-            let target = from_x(x);
-            seek_to(editor, ui.ctx(), target);
-        } else {
-            editor.selected = editor.strokes.iter().rposition(|timed| {
-                let left = to_x(timed.start);
-                let right = to_x(timed.end).max(left + 6.0);
-                x >= left - 6.0 && x <= right + 6.0
-            });
-            if editor.selected.is_some() {
-                editor.selected_cut = None;
-            }
-        }
-    }
-
-    // Pista de cortes: con el modo Cortar se marca un tramo; si no, se elige.
+    // Pista de cortes: con el modo Cortar se marca un tramo; si no, se edita.
     if editor.cut_mode {
         if cuts_response.drag_started()
             && let Some(position) = cuts_response.interact_pointer_pos()
@@ -773,7 +553,6 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             }
         }
     } else {
-        // Arrastrar un corte: moverlo o estirar sus bordes.
         if cuts_response.drag_started()
             && let Some(position) = cuts_response.interact_pointer_pos()
         {
@@ -793,7 +572,6 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 if let Some((index, left, right)) = hit {
                     push_undo(editor);
                     editor.selected_cut = Some(index);
-                    editor.selected = None;
                     let edge = if right - left >= 20.0 { 8.0 } else { 0.0 };
                     editor.timeline_drag = if edge > 0.0 && (x - left).abs() < edge {
                         Some(TimelineDrag::ResizeCutStart(index))
@@ -831,24 +609,27 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 }
                 _ => {}
             }
+            editor.snap_guide = None;
             editor.timeline_drag = None;
         }
         if cuts_response.clicked()
             && let Some(position) = cuts_response.interact_pointer_pos()
         {
             let x = position.x;
-            editor.selected_cut = editor
-                .cuts
-                .iter()
-                .position(|cut| x >= to_x(cut.start) && x <= to_x(cut.end));
-            if editor.selected_cut.is_some() {
-                editor.selected = None;
+            if (x - playhead_x).abs() <= 6.0 {
+                let target = from_x(x);
+                seek_to(editor, ui.ctx(), target);
+            } else {
+                editor.selected_cut = editor.cuts.iter().position(|cut| {
+                    let left = to_x(cut.start);
+                    let right = to_x(cut.end).max(left + 6.0);
+                    x >= left - 6.0 && x <= right + 6.0
+                });
             }
         }
     }
 
-    // Pista de recorte: cabezal si se agarra su línea; si no, el extremo más
-    // cercano del recorte.
+    // Pista de recorte: cabezal si se agarra su línea; si no, el extremo.
     if trim_response.drag_started() {
         if trim_response
             .interact_pointer_pos()
@@ -888,27 +669,6 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     }
 
     // Cursores según lo que hay bajo el puntero.
-    if let Some(position) = strokes_response.hover_pos() {
-        let x = position.x;
-        let mut icon = egui::CursorIcon::Default;
-        if (x - playhead_x).abs() <= 6.0 {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        } else {
-            for timed in editor.strokes.iter().rev() {
-                let left = to_x(timed.start);
-                let right = to_x(timed.end).max(left + 6.0);
-                if x >= left - 3.0 && x <= right + 3.0 {
-                    icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
-                        egui::CursorIcon::ResizeHorizontal
-                    } else {
-                        egui::CursorIcon::Grab
-                    };
-                    break;
-                }
-            }
-            ui.ctx().set_cursor_icon(icon);
-        }
-    }
     if let Some(position) = cuts_response.hover_pos() {
         let x = position.x;
         let mut icon = if editor.cut_mode {
@@ -917,16 +677,20 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             egui::CursorIcon::Default
         };
         if !editor.cut_mode {
-            for cut in editor.cuts.iter().rev() {
-                let left = to_x(cut.start);
-                let right = to_x(cut.end).max(left + 6.0);
-                if x >= left - 3.0 && x <= right + 3.0 {
-                    icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
-                        egui::CursorIcon::ResizeHorizontal
-                    } else {
-                        egui::CursorIcon::Grab
-                    };
-                    break;
+            if (x - playhead_x).abs() <= 6.0 {
+                icon = egui::CursorIcon::ResizeHorizontal;
+            } else {
+                for cut in editor.cuts.iter().rev() {
+                    let left = to_x(cut.start);
+                    let right = to_x(cut.end).max(left + 6.0);
+                    if x >= left - 6.0 && x <= right + 6.0 {
+                        icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
+                            egui::CursorIcon::ResizeHorizontal
+                        } else {
+                            egui::CursorIcon::Grab
+                        };
+                        break;
+                    }
                 }
             }
         }
@@ -937,11 +701,10 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     }
 
     // ----- Dibujo -----
-    let hover_stroke_x = strokes_response.hover_pos().map(|position| position.x);
     let hover_cut_x = cuts_response.hover_pos().map(|position| position.x);
     // Recortado a la zona de pistas: al hacer zoom nada se sale de su sitio.
     let painter = ui.painter().with_clip_rect(area);
-    for (index, label) in ["Anotaciones", "Cortes", "Recorte"].iter().enumerate() {
+    for (index, label) in ["Cortes", "Recorte"].iter().enumerate() {
         let band = lane(index);
         painter.rect_filled(band, Rounding::same(4.0), theme::card());
         ui.painter().text(
@@ -965,7 +728,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     );
 
     // Recorte.
-    let trim_lane = lane(2);
+    let trim_lane = lane(1);
     let trim_rect = Rect::from_min_max(
         egui::pos2(to_x(editor.trim_start), trim_lane.top()),
         egui::pos2(to_x(editor.trim_end), trim_lane.bottom()),
@@ -986,57 +749,8 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         );
     }
 
-    // Trazos.
-    let strokes_lane = lane(0);
-    for (index, timed) in editor.strokes.iter().enumerate() {
-        let left = to_x(timed.start);
-        let right = to_x(timed.end).max(left + 6.0);
-        let hovered = hover_stroke_x.is_some_and(|x| x >= left - 6.0 && x <= right + 6.0);
-        let block = Rect::from_min_max(
-            egui::pos2(left, strokes_lane.top() + 5.0),
-            egui::pos2(right, strokes_lane.bottom() - 5.0),
-        );
-        let color = Color32::from_rgb(
-            timed.stroke.color[0],
-            timed.stroke.color[1],
-            timed.stroke.color[2],
-        );
-        let selected = editor.selected == Some(index);
-        painter.rect_filled(
-            block,
-            Rounding::same(3.0),
-            color.gamma_multiply(if selected {
-                1.0
-            } else if hovered {
-                0.85
-            } else {
-                0.6
-            }),
-        );
-        if selected {
-            painter.rect_stroke(
-                block,
-                Rounding::same(3.0),
-                PaintStroke::new(1.0_f32, theme::text()),
-            );
-        }
-        // Agarre en los bordes al pasar por encima o al seleccionar.
-        if selected || hovered {
-            for x in [block.left(), block.right()] {
-                painter.rect_filled(
-                    Rect::from_center_size(
-                        egui::pos2(x, block.center().y),
-                        egui::vec2(3.0, block.height()),
-                    ),
-                    Rounding::same(1.0),
-                    theme::text().gamma_multiply(if selected { 1.0 } else { 0.6 }),
-                );
-            }
-        }
-    }
-
     // Cortes.
-    let cuts_lane = lane(1);
+    let cuts_lane = lane(0);
     for (index, cut) in editor.cuts.iter().enumerate() {
         let left = to_x(cut.start);
         let right = to_x(cut.end).max(left + 6.0);
@@ -1055,7 +769,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             painter.rect_stroke(
                 band,
                 Rounding::same(3.0),
-                PaintStroke::new(1.0_f32, theme::rec()),
+                Stroke::new(1.0_f32, theme::rec()),
             );
         }
         if selected || hovered {
@@ -1083,7 +797,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let x = to_x(editor.playhead);
     painter.line_segment(
         [egui::pos2(x, area.top()), egui::pos2(x, area.bottom())],
-        PaintStroke::new(1.5_f32, theme::teal()),
+        Stroke::new(1.5_f32, theme::teal()),
     );
     // Tirador del cabezal para agarrarlo con comodidad.
     painter.rect_filled(
@@ -1098,7 +812,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 egui::pos2(guide_x, area.top()),
                 egui::pos2(guide_x, area.bottom()),
             ],
-            PaintStroke::new(1.0_f32, theme::amber()),
+            Stroke::new(1.0_f32, theme::amber()),
         );
     }
 }
@@ -1168,44 +882,9 @@ fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
 fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
     let duration = editor.duration();
     let mut close_selection = false;
-    let mut remove_stroke = None;
     let mut remove_cut = None;
 
-    if let Some(index) = editor.selected {
-        if let Some(timed) = editor.strokes.get_mut(index) {
-            widgets::section_title(ui, "Trazo");
-            ui.add_space(4.0);
-            let end = timed.end;
-            ui.horizontal(|ui| {
-                field_label(ui, "Inicio");
-                ui.add(
-                    egui::DragValue::new(&mut timed.start)
-                        .speed(0.1)
-                        .range(0.0..=end)
-                        .suffix(" s"),
-                );
-            });
-            let start = timed.start;
-            ui.horizontal(|ui| {
-                field_label(ui, "Fin");
-                ui.add(
-                    egui::DragValue::new(&mut timed.end)
-                        .speed(0.1)
-                        .range(start..=duration)
-                        .suffix(" s"),
-                );
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::ghost_button(ui, "Eliminar", true).clicked() {
-                    remove_stroke = Some(index);
-                }
-                if widgets::ghost_button(ui, "Cerrar selección", true).clicked() {
-                    close_selection = true;
-                }
-            });
-        }
-    } else if let Some(index) = editor.selected_cut {
+    if let Some(index) = editor.selected_cut {
         if let Some(cut) = editor.cuts.get_mut(index) {
             widgets::section_title(ui, "Corte");
             ui.add_space(4.0);
@@ -1240,103 +919,27 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
             });
         }
     } else {
-        widgets::section_title(ui, "Anotaciones");
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            for tool in AnnotationTool::ALL {
-                if ui
-                    .selectable_label(editor.tool == tool, i18n::t(tool.label()))
-                    .clicked()
-                {
-                    editor.tool = tool;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            for color in [
-                [255u8, 70, 84],
-                [242, 184, 75],
-                [61, 217, 194],
-                [255, 255, 255],
-            ] {
-                let selected = editor.color == color;
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
-                ui.painter().circle_filled(
-                    rect.center(),
-                    7.0,
-                    Color32::from_rgb(color[0], color[1], color[2]),
-                );
-                ui.painter().circle_stroke(
-                    rect.center(),
-                    8.5,
-                    PaintStroke::new(
-                        1.0_f32,
-                        if selected {
-                            theme::text()
-                        } else {
-                            theme::line()
-                        },
-                    ),
-                );
-                if response.clicked() {
-                    editor.color = color;
-                }
-            }
-        });
-        ui.add_space(8.0);
-        if editor.tool == AnnotationTool::Text {
-            widgets::field_label(ui, "Contenido");
-            ui.add(
-                egui::TextEdit::singleline(&mut editor.text_input)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Título"),
+        widgets::section_title(ui, "Cortes");
+        ui.add_space(4.0);
+        ui.label(
+            i18n::rich_text("Activa Cortar en el transporte y arrastra sobre la pista de cortes.")
+                .size(10.5)
+                .color(theme::dim()),
+        );
+        let removed = crate::domain::edit::total_length(&editor.cuts);
+        if removed > 0.0 {
+            ui.label(
+                i18n::rich_text(i18n::tr_args(
+                    "Se eliminan {} s",
+                    &[&format!("{removed:.1}")],
+                ))
+                .size(10.0)
+                .color(theme::amber()),
             );
-            ui.horizontal(|ui| {
-                ui.label(i18n::rich_text("Tamaño").size(11.0).color(theme::muted()));
-                ui.add(
-                    egui::DragValue::new(&mut editor.text_size)
-                        .speed(0.002)
-                        .range(0.02..=0.2),
-                );
-            });
-            // Edita el contenido del título seleccionado.
-            if let Some(index) = editor.selected
-                && editor
-                    .strokes
-                    .get(index)
-                    .is_some_and(|timed| timed.stroke.tool == AnnotationTool::Text)
-            {
-                let text = editor.text_input.clone();
-                if let Some(timed) = editor.strokes.get_mut(index) {
-                    timed.stroke.text = Some(text);
-                }
-            }
-            ui.add_space(8.0);
         }
-        ui.horizontal(|ui| {
-            if widgets::ghost_button(ui, "Deshacer", true).clicked() {
-                undo(editor);
-            }
-            if widgets::ghost_button(ui, "Borrar todo", true).clicked() {
-                push_undo(editor);
-                editor.strokes.clear();
-                editor.cuts.clear();
-                editor.selected = None;
-                editor.selected_cut = None;
-            }
-        });
     }
-
     if close_selection {
-        editor.selected = None;
         editor.selected_cut = None;
-    }
-    if let Some(index) = remove_stroke {
-        push_undo(editor);
-        editor.strokes.remove(index);
-        editor.selected = None;
     }
     if let Some(index) = remove_cut {
         push_undo(editor);
@@ -1487,15 +1090,6 @@ fn start_export(editor: &mut EditorState) {
         start: editor.trim_start,
         end: editor.trim_end,
         cuts: editor.cuts.clone(),
-        strokes: editor
-            .strokes
-            .iter()
-            .map(|timed| TimedStroke {
-                stroke: timed.stroke.clone(),
-                start: timed.start,
-                end: timed.end,
-            })
-            .collect(),
         progress: progress.clone(),
         cancel: cancel.clone(),
         bitrate: editor.quality.bitrate(),
@@ -1515,102 +1109,6 @@ fn start_export(editor: &mut EditorState) {
 }
 
 /// Dibuja un trazo sobre la imagen de la vista previa.
-fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
-    let minimum = if stroke.tool == AnnotationTool::Text {
-        1
-    } else {
-        2
-    };
-    if stroke.points.len() < minimum {
-        return;
-    }
-    let color = Color32::from_rgb(stroke.color[0], stroke.color[1], stroke.color[2]);
-    let map = |(x, y): (f32, f32)| rect.min + egui::vec2(x * rect.width(), y * rect.height());
-    let style = PaintStroke::new(2.0_f32, color);
-    match stroke.tool {
-        AnnotationTool::Pen => {
-            let points: Vec<egui::Pos2> = stroke.points.iter().map(|point| map(*point)).collect();
-            painter.add(egui::Shape::line(points, style));
-        }
-        AnnotationTool::Rectangle => {
-            let from = map(stroke.points[0]);
-            let to = map(*stroke.points.last().unwrap());
-            painter.rect_stroke(Rect::from_two_pos(from, to), 0.0, style);
-        }
-        AnnotationTool::Arrow => {
-            let from = map(stroke.points[0]);
-            let to = map(*stroke.points.last().unwrap());
-            painter.line_segment([from, to], style);
-            let direction = to - from;
-            if direction.length() < 1.0 {
-                return;
-            }
-            let direction = direction.normalized();
-            let head = 10.0;
-            for angle in [2.6f32, -2.6] {
-                let (sin, cos) = angle.sin_cos();
-                let end = to
-                    + egui::vec2(
-                        direction.x * cos - direction.y * sin,
-                        direction.x * sin + direction.y * cos,
-                    ) * head;
-                painter.line_segment([to, end], style);
-            }
-        }
-        AnnotationTool::Pixelate => {
-            let from = map(stroke.points[0]);
-            let to = map(*stroke.points.last().unwrap());
-            let area = Rect::from_two_pos(from, to);
-            painter.rect_filled(area, 2.0, Color32::from_gray(110).gamma_multiply(0.45));
-            painter.rect_stroke(area, 2.0, style);
-        }
-        AnnotationTool::Spotlight => {
-            let from = map(stroke.points[0]);
-            let to = map(*stroke.points.last().unwrap());
-            let bbox = Rect::from_two_pos(from, to);
-            let dark = Color32::from_black_alpha(110);
-            painter.rect_filled(
-                Rect::from_min_max(rect.min, egui::pos2(rect.right(), bbox.top())),
-                0.0,
-                dark,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(egui::pos2(rect.left(), bbox.bottom()), rect.max),
-                0.0,
-                dark,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(
-                    egui::pos2(rect.left(), bbox.top()),
-                    egui::pos2(bbox.left(), bbox.bottom()),
-                ),
-                0.0,
-                dark,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(
-                    egui::pos2(bbox.right(), bbox.top()),
-                    egui::pos2(rect.right(), bbox.bottom()),
-                ),
-                0.0,
-                dark,
-            );
-            painter.rect_stroke(bbox, 12.0, style);
-        }
-        AnnotationTool::Text => {
-            let anchor = map(stroke.points[0]);
-            let text = stroke.text.as_deref().unwrap_or("Texto");
-            painter.text(
-                anchor,
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional((stroke.width * rect.height()).max(10.0)),
-                color,
-            );
-        }
-    }
-}
-
 enum AudioCommand {
     Play {
         at: f64,
@@ -1791,10 +1289,7 @@ fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64, sn
     let raw_seconds = seconds;
     let seconds = match editor.timeline_drag {
         Some(
-            TimelineDrag::MoveStroke(..)
-            | TimelineDrag::ResizeStart(..)
-            | TimelineDrag::ResizeEnd(..)
-            | TimelineDrag::MoveCut(..)
+            TimelineDrag::MoveCut(..)
             | TimelineDrag::ResizeCutStart(..)
             | TimelineDrag::ResizeCutEnd(..),
         ) => snap_seconds(editor, seconds, snap),
@@ -1804,24 +1299,6 @@ fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64, sn
     match editor.timeline_drag {
         Some(TimelineDrag::Playhead) => {
             editor.playhead = seconds.clamp(editor.trim_start, editor.trim_end);
-        }
-        Some(TimelineDrag::MoveStroke(index, offset)) => {
-            if let Some(timed) = editor.strokes.get_mut(index) {
-                let length = (timed.end - timed.start).max(0.2);
-                let start = (seconds - offset).clamp(0.0, (duration - length).max(0.0));
-                timed.start = start;
-                timed.end = start + length;
-            }
-        }
-        Some(TimelineDrag::ResizeStart(index)) => {
-            if let Some(timed) = editor.strokes.get_mut(index) {
-                timed.start = seconds.clamp(0.0, timed.end - 0.2);
-            }
-        }
-        Some(TimelineDrag::ResizeEnd(index)) => {
-            if let Some(timed) = editor.strokes.get_mut(index) {
-                timed.end = seconds.clamp(timed.start + 0.2, duration);
-            }
         }
         Some(TimelineDrag::MoveCut(index, offset)) => {
             if let Some(cut) = editor.cuts.get_mut(index) {
@@ -1856,31 +1333,25 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
 /// Foto del estado editable, para el historial de deshacer.
 #[derive(Clone)]
 struct EditSnapshot {
-    strokes: Vec<EditorStroke>,
     cuts: Vec<crate::domain::edit::Cut>,
     trim_start: f64,
     trim_end: f64,
-    selected: Option<usize>,
     selected_cut: Option<usize>,
 }
 
 fn snapshot(editor: &EditorState) -> EditSnapshot {
     EditSnapshot {
-        strokes: editor.strokes.clone(),
         cuts: editor.cuts.clone(),
         trim_start: editor.trim_start,
         trim_end: editor.trim_end,
-        selected: editor.selected,
         selected_cut: editor.selected_cut,
     }
 }
 
 fn restore(editor: &mut EditorState, snap: EditSnapshot) {
-    editor.strokes = snap.strokes;
     editor.cuts = snap.cuts;
     editor.trim_start = snap.trim_start;
     editor.trim_end = snap.trim_end;
-    editor.selected = snap.selected;
     editor.selected_cut = snap.selected_cut;
 }
 
@@ -1918,15 +1389,6 @@ fn save_project(editor: &mut EditorState) -> String {
         trim_start: editor.trim_start,
         trim_end: editor.trim_end,
         cuts: editor.cuts.clone(),
-        strokes: editor
-            .strokes
-            .iter()
-            .map(|timed| crate::domain::edit::TimedStroke {
-                stroke: timed.stroke.clone(),
-                start: timed.start,
-                end: timed.end,
-            })
-            .collect(),
     };
     let path = project_path(editor);
     match std::fs::write(&path, project.to_json()) {
@@ -1943,16 +1405,6 @@ fn apply_project(editor: &mut EditorState, project: crate::domain::edit::Project
     editor.trim_start = project.trim_start;
     editor.trim_end = project.trim_end;
     editor.cuts = project.cuts;
-    editor.strokes = project
-        .strokes
-        .into_iter()
-        .map(|timed| EditorStroke {
-            stroke: timed.stroke,
-            start: timed.start,
-            end: timed.end,
-        })
-        .collect();
-    editor.selected = None;
     editor.selected_cut = None;
     editor.undo.clear();
     editor.redo.clear();
@@ -1969,46 +1421,9 @@ fn snap_seconds(editor: &EditorState, value: f64, tolerance: f64) -> f64 {
         targets.push(cut.start);
         targets.push(cut.end);
     }
-    for timed in &editor.strokes {
-        targets.push(timed.start);
-        targets.push(timed.end);
-    }
     targets
         .into_iter()
         .filter(|target| (target - value).abs() <= tolerance)
         .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
         .unwrap_or(value)
-}
-
-/// Divide en el cabezal los trazos que lo cruzan.
-fn split_at_playhead(editor: &mut EditorState) {
-    let at = editor.playhead;
-    let crosses = |timed: &EditorStroke| timed.start + 0.05 < at && at + 0.05 < timed.end;
-    if !editor.strokes.iter().any(crosses) {
-        editor.status = Some((
-            i18n::t("Nada que dividir en el cabezal").to_owned(),
-            Instant::now(),
-        ));
-        return;
-    }
-    editor.status = Some((i18n::t("Trazo dividido").to_owned(), Instant::now()));
-    push_undo(editor);
-    let mut result = Vec::with_capacity(editor.strokes.len() + 2);
-    for timed in editor.strokes.drain(..) {
-        if crosses(&timed) {
-            result.push(EditorStroke {
-                stroke: timed.stroke.clone(),
-                start: timed.start,
-                end: at,
-            });
-            result.push(EditorStroke {
-                stroke: timed.stroke,
-                start: at,
-                end: timed.end,
-            });
-        } else {
-            result.push(timed);
-        }
-    }
-    editor.strokes = result;
 }

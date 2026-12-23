@@ -63,7 +63,7 @@ oscuro y claro.
   tiempo transcurrido, FPS reales y tamaño del archivo.
 - **Resaltado de clics** opcional: dibuja un anillo que se expande y desvanece en cada clic del ratón durante la grabación (útil para tutoriales). Usa la ruta de copia por CPU, así que conviene activarlo solo cuando se necesita.
 - **Marcadores** durante la grabación (Alt+6 o el botón del transporte/HUD): guarda instantes concretos en los metadatos y los muestra en el historial.
-- **Editor posterior**: abre una grabación desde el historial (o al guardarla), anota sobre el vídeo con lápiz, flecha, rectángulo, pixelado o foco, con colores, edita los trazos en la línea de tiempo (mover, estirar, borrar), recorta inicio/fin y exporta un MP4 nuevo con las anotaciones quemadas. Atajos: Espacio reproducir/pausar, F8 deshacer, F9 exportar.
+- **Editor de la grabación**: desde el menú Editor (o el botón Editar al guardar), abre cualquier MP4, previsualízalo con audio, marca cortes, recorta inicio/fin, guarda el proyecto y exporta un MP4 nuevo con la calidad elegida.
 - La ventana de Grabador Pro se excluye de la captura mientras graba, así que no aparece en el vídeo.
 - Cuenta atrás de 3 segundos, con opción de cancelar.
 
@@ -86,9 +86,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.15.0.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.16.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.15.0.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.16.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

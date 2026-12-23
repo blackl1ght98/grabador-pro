@@ -34,8 +34,6 @@ use windows_capture::encoder::{
     VideoSettingsSubType,
 };
 
-use crate::domain::annotation::Stroke;
-
 /// Formato de la grabación.
 #[allow(dead_code)] // duration/sample_rate/channels los usa el editor
 #[derive(Clone, Copy, Debug)]
@@ -344,13 +342,6 @@ fn convert_frame(
     }
 }
 
-/// Trazo con su ventana temporal (segundos del vídeo original).
-pub struct TimedStroke {
-    pub stroke: Stroke,
-    pub start: f64,
-    pub end: f64,
-}
-
 pub struct ExportOptions {
     /// Tramos que se eliminan del vídeo final.
     pub cuts: Vec<crate::domain::edit::Cut>,
@@ -358,7 +349,6 @@ pub struct ExportOptions {
     pub output: PathBuf,
     pub start: f64,
     pub end: f64,
-    pub strokes: Vec<TimedStroke>,
     pub progress: Arc<AtomicU32>,
     /// Bandera para cancelar la exportación en curso.
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -417,17 +407,7 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
                     // Tramo cortado: no se codifica.
                     continue;
                 };
-                let mut buffer = frame.to_bgra_bottom_up();
-                for timed in &options.strokes {
-                    if seconds >= timed.start && seconds <= timed.end {
-                        crate::platform::recorder::draw_stroke(
-                            &mut buffer,
-                            width,
-                            height,
-                            &timed.stroke,
-                        );
-                    }
-                }
+                let buffer = frame.to_bgra_bottom_up();
                 // Los fotogramas idénticos no aportan nada: el anterior se
                 // mantiene hasta el siguiente timestamp.
                 if last.as_deref() == Some(buffer.as_slice()) {

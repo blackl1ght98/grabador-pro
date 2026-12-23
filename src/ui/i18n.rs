@@ -134,6 +134,11 @@ fn english(text: &str) -> Option<&'static str> {
         "Exportando…" => "Exporting…",
         "Exportado: {}" => "Exported: {}",
         "Editar" => "Edit",
+        "Maximizar" => "Maximize",
+        "Restaurar" => "Restore",
+        "Activa Cortar en el transporte y arrastra sobre la pista de cortes." => {
+            "Enable Cut in the transport and drag on the cuts track."
+        }
         "Se dibuja al reproducir: el trazo dura 3 s desde el cabezal." => {
             "Drawn during playback: each stroke lasts 3 s from the playhead."
         }

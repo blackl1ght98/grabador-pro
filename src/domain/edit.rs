@@ -103,30 +103,12 @@ mod tests {
                 start: 2.0,
                 end: 3.0,
             }],
-            strokes: vec![TimedStroke {
-                stroke: super::super::annotation::Stroke {
-                    tool: super::super::annotation::AnnotationTool::Arrow,
-                    color: [255, 0, 0],
-                    width: 0.004,
-                    points: vec![(0.1, 0.2), (0.3, 0.4)],
-                    text: None,
-                },
-                start: 1.0,
-                end: 4.0,
-            }],
         };
         let loaded = Project::from_json(&project.to_json()).expect("proyecto");
         assert_eq!(loaded.trim_start, 0.5);
         assert_eq!(loaded.trim_end, 9.0);
         assert_eq!(loaded.cuts.len(), 1);
         assert_eq!(loaded.cuts[0].length(), 1.0);
-        assert_eq!(loaded.strokes.len(), 1);
-        assert_eq!(loaded.strokes[0].start, 1.0);
-        assert_eq!(
-            loaded.strokes[0].stroke.tool,
-            super::super::annotation::AnnotationTool::Arrow
-        );
-        assert_eq!(loaded.strokes[0].stroke.points.len(), 2);
     }
 
     #[test]
@@ -149,46 +131,21 @@ mod tests {
     }
 }
 
-/// Trazo colocado en la línea de tiempo.
-#[derive(Clone, Debug)]
-pub struct TimedStroke {
-    pub stroke: super::annotation::Stroke,
-    pub start: f64,
-    pub end: f64,
-}
-
-/// Proyecto de edición guardable: recorte, cortes y trazos.
+/// Proyecto de edición guardable: recorte y cortes.
 #[derive(Clone, Debug, Default)]
 pub struct Project {
     pub trim_start: f64,
     pub trim_end: f64,
     pub cuts: Vec<Cut>,
-    pub strokes: Vec<TimedStroke>,
 }
 
 impl Project {
     pub fn to_json(&self) -> String {
-        let strokes: Vec<serde_json::Value> = self
-            .strokes
-            .iter()
-            .map(|timed| {
-                serde_json::json!({
-                    "inicio": timed.start,
-                    "fin": timed.end,
-                    "herramienta": timed.stroke.tool.id(),
-                    "color": timed.stroke.color,
-                    "grosor": timed.stroke.width,
-                    "puntos": timed.stroke.points,
-                    "texto": timed.stroke.text,
-                })
-            })
-            .collect();
         let cuts: Vec<[f64; 2]> = self.cuts.iter().map(|cut| [cut.start, cut.end]).collect();
         serde_json::json!({
             "version": 1,
             "recorte": [self.trim_start, self.trim_end],
             "cortes": cuts,
-            "trazos": strokes,
         })
         .to_string()
     }
@@ -210,46 +167,6 @@ impl Project {
                     Some(Cut {
                         start: pair.first()?.as_f64()?,
                         end: pair.get(1)?.as_f64()?,
-                    })
-                })
-                .collect();
-        }
-        if let Some(strokes) = value.get("trazos").and_then(|value| value.as_array()) {
-            project.strokes = strokes
-                .iter()
-                .filter_map(|item| {
-                    let points = item
-                        .get("puntos")?
-                        .as_array()?
-                        .iter()
-                        .filter_map(|point| {
-                            let pair = point.as_array()?;
-                            Some((
-                                pair.first()?.as_f64()? as f32,
-                                pair.get(1)?.as_f64()? as f32,
-                            ))
-                        })
-                        .collect::<Vec<_>>();
-                    let color = item.get("color")?.as_array()?;
-                    Some(TimedStroke {
-                        stroke: super::annotation::Stroke {
-                            tool: super::annotation::AnnotationTool::from_id(
-                                item.get("herramienta")?.as_str()?,
-                            )?,
-                            color: [
-                                color.first()?.as_u64()? as u8,
-                                color.get(1)?.as_u64()? as u8,
-                                color.get(2)?.as_u64()? as u8,
-                            ],
-                            width: item.get("grosor")?.as_f64()? as f32,
-                            points,
-                            text: item
-                                .get("texto")
-                                .and_then(|value| value.as_str())
-                                .map(str::to_owned),
-                        },
-                        start: item.get("inicio")?.as_f64()?,
-                        end: item.get("fin")?.as_f64()?,
                     })
                 })
                 .collect();

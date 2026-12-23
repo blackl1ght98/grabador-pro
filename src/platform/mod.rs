@@ -8,7 +8,6 @@ pub mod diagnostics;
 pub mod media;
 pub mod recorder;
 pub mod screenshot;
-pub mod text;
 pub mod tray;
 pub mod updater;
 pub mod window_catalog;
