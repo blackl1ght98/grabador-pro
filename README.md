@@ -65,7 +65,7 @@ oscuro y claro.
 - **Marcadores** durante la grabación (Alt+6 o el botón del transporte/HUD): guarda instantes concretos en los metadatos y los muestra en el historial.
 - **Editor de la grabación**: desde el menú Editor (o el botón Editar al guardar), abre cualquier MP4, previsualízalo con audio, marca cortes, recorta inicio/fin, guarda el proyecto y exporta un MP4 nuevo con la calidad elegida.
 - La ventana de Grabador Pro se excluye de la captura mientras graba, así que no aparece en el vídeo.
-- **Webcam opcional** (interruptor en el panel de captura): superpone la cámara (esquina elegible o arrastrándola en la vista previa; se ve mientras grabas); si no hay cámara, se graba sin ella.
+- **Webcam opcional** (interruptor en el panel de captura): superpone la cámara (esquina elegible o arrastrándola en la vista previa y en el HUD, que también se mueve); si no hay cámara, se graba sin ella.
 - Cuenta atrás de 3 segundos, con opción de cancelar.
 
 ## Atajos
@@ -87,9 +87,9 @@ oscuro y claro.
 
 Descarga desde la sección de releases del repositorio:
 
-- **Instalador** (`GrabadorPro-Setup-0.19.1.exe`): instala en Archivos de programa
+- **Instalador** (`GrabadorPro-Setup-0.20.0.exe`): instala en Archivos de programa
   con accesos directos y desinstalador.
-- **Versión portable** (`GrabadorPro-Portable-0.19.1.zip`): descomprime y ejecuta
+- **Versión portable** (`GrabadorPro-Portable-0.20.0.zip`): descomprime y ejecuta
   `grabador-pro.exe`. Al incluir `portable.txt`, la configuración se guarda junto
   al ejecutable en lugar de en `%APPDATA%`.
 - **Ejecutable suelto** (`grabador-pro.exe`): no necesita instalación.

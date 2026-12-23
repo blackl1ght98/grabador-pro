@@ -12,6 +12,10 @@ pub(super) struct HudShared {
     pub(super) marker_requested: AtomicBool,
     pub(super) excluded: AtomicBool,
     pub(super) stop_label: String,
+    /// Textura reducida de la webcam para verla mientras se graba.
+    pub(super) webcam: std::sync::Mutex<Option<egui::TextureId>>,
+    /// La ventana ya se movió a mano: no se recoloca sola.
+    pub(super) moved: AtomicBool,
 }
 
 pub(super) type HudState = Arc<HudShared>;
@@ -28,19 +32,22 @@ impl App {
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
-        let size = egui::vec2(400.0, 58.0);
-        let builder = egui::ViewportBuilder::default()
+        let size = egui::vec2(500.0, 58.0);
+        let mut builder = egui::ViewportBuilder::default()
             .with_title(HUD_TITLE)
             .with_decorations(false)
             .with_always_on_top()
             .with_resizable(false)
             .with_taskbar(false)
             .with_active(false)
-            .with_inner_size(size)
-            .with_position(egui::pos2(
+            .with_inner_size(size);
+        // Hasta que el usuario lo mueva, abajo centrado.
+        if !hud.moved.load(Ordering::Relaxed) {
+            builder = builder.with_position(egui::pos2(
                 (monitor.x - size.x) / 2.0,
                 monitor.y - size.y - 56.0,
             ));
+        }
         let callback_hud = hud.clone();
         ctx.show_viewport_deferred(
             egui::ViewportId::from_hash_of("hud-grabacion"),
@@ -72,7 +79,39 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(16.0, 11.0)),
             )
             .show(ctx, |ui| {
+                let mut webcam_rect: Option<Rect> = None;
                 ui.horizontal(|ui| {
+                    // Miniatura de la webcam: arrastrarla coloca el PiP grabado.
+                    let texture = *hud.webcam.lock().unwrap();
+                    if let Some(texture) = texture {
+                        let (cam_rect, cam_response) =
+                            ui.allocate_exact_size(egui::vec2(74.0, 42.0), Sense::click_and_drag());
+                        webcam_rect = Some(cam_rect);
+                        ui.painter().image(
+                            texture,
+                            cam_rect,
+                            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.painter().rect_stroke(
+                            cam_rect,
+                            Rounding::same(4.0),
+                            Stroke::new(1.0_f32, theme::line()),
+                        );
+                        if cam_response.dragged()
+                            && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
+                        {
+                            let area = shared.capture_area();
+                            let screen =
+                                outer.min + cam_rect.center().to_vec2() + cam_response.drag_delta();
+                            let position = (
+                                ((screen.x - area.0 as f32) / area.2.max(1) as f32).clamp(0.0, 1.0),
+                                ((screen.y - area.1 as f32) / area.3.max(1) as f32).clamp(0.0, 1.0),
+                            );
+                            shared.set_webcam_position(position);
+                        }
+                        ui.add_space(4.0);
+                    }
                     let (dot_rect, _) =
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
                     let time = ui.input(|i| i.time) as f32;
@@ -132,6 +171,19 @@ impl App {
                         hud_keycap(ui, &hud.stop_label);
                     });
                 });
+                // Arrastrar el fondo mueve la ventana del HUD.
+                let background =
+                    ui.interact(ui.max_rect(), ui.id().with("hud-mover"), Sense::drag());
+                let over_webcam = webcam_rect.is_some_and(|rect| ui.rect_contains_pointer(rect));
+                if background.dragged()
+                    && !over_webcam
+                    && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                        outer.min + background.drag_delta(),
+                    ));
+                    hud.moved.store(true, Ordering::Relaxed);
+                }
             });
         // El cronómetro cambia cada segundo; con 200 ms sobra.
         ctx.request_repaint_after(Duration::from_millis(200));

@@ -157,6 +157,8 @@ pub struct Shared {
     pub camera: Option<Arc<Mutex<Option<crate::domain::webcam::WebcamFrame>>>>,
     /// Posición normalizada del PiP de la webcam.
     pub webcam_position: Mutex<(f32, f32)>,
+    /// Área capturada en coordenadas de pantalla: x, y, ancho, alto.
+    pub capture_area: (i32, i32, u32, u32),
 }
 
 impl Shared {
@@ -652,6 +654,7 @@ impl Recorder {
             painted_clicks: AtomicU64::new(0),
             camera: camera_shared,
             webcam_position: Mutex::new(config.webcam_position),
+            capture_area: (capture_origin.0, capture_origin.1, width, height),
         });
 
         diag!(
@@ -1067,6 +1070,10 @@ impl RecordingBackend for Shared {
 
     fn set_webcam_position(&self, position: crate::domain::webcam::WebcamPosition) {
         *self.webcam_position.lock().unwrap() = position;
+    }
+
+    fn capture_area(&self) -> (i32, i32, u32, u32) {
+        self.capture_area
     }
 }
 

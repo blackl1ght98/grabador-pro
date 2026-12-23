@@ -65,6 +65,8 @@ pub trait RecordingBackend: Send + Sync {
     fn webcam_frame(&self) -> Option<crate::domain::webcam::WebcamFrame>;
     fn webcam_position(&self) -> crate::domain::webcam::WebcamPosition;
     fn set_webcam_position(&self, position: crate::domain::webcam::WebcamPosition);
+    /// Área capturada en coordenadas de pantalla: x, y, ancho, alto.
+    fn capture_area(&self) -> (i32, i32, u32, u32);
 }
 
 /// Fábrica de grabaciones; la captura de Windows la implementa.

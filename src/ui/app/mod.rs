@@ -732,6 +732,8 @@ impl App {
                     marker_requested: AtomicBool::new(false),
                     excluded: AtomicBool::new(false),
                     stop_label: self.shortcut.label(),
+                    webcam: std::sync::Mutex::new(None),
+                    moved: AtomicBool::new(false),
                 }));
                 self.phase = Phase::Recording {
                     session,
@@ -788,6 +790,8 @@ impl App {
                 rx,
                 started: Instant::now(),
             };
+            // Persiste la posición de la webcam si se movió durante la grabación.
+            self.save_config();
         }
     }
 
@@ -1117,6 +1121,14 @@ impl App {
                     && let Some(frame) = backend.webcam_frame()
                 {
                     upload_webcam_preview(&mut self.webcam_texture, ctx, &frame);
+                }
+                // La posición puede cambiarse arrastrando en el HUD.
+                if self.webcam {
+                    self.webcam_position = backend.webcam_position();
+                    if let Some(hud) = &self.hud {
+                        *hud.webcam.lock().unwrap() =
+                            self.webcam_texture.as_ref().map(|texture| texture.id());
+                    }
                 }
 
                 // Si la captura murió por su cuenta (error o cierre), cerramos
