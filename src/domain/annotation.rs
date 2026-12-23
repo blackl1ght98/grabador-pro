@@ -6,16 +6,26 @@ pub enum AnnotationTool {
     Pen,
     Arrow,
     Rectangle,
+    Pixelate,
+    Spotlight,
 }
 
 impl AnnotationTool {
-    pub const ALL: [AnnotationTool; 3] = [Self::Pen, Self::Arrow, Self::Rectangle];
+    pub const ALL: [AnnotationTool; 5] = [
+        Self::Pen,
+        Self::Arrow,
+        Self::Rectangle,
+        Self::Pixelate,
+        Self::Spotlight,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Pen => "Lápiz",
             Self::Arrow => "Flecha",
             Self::Rectangle => "Rectángulo",
+            Self::Pixelate => "Pixelar",
+            Self::Spotlight => "Foco",
         }
     }
 
@@ -25,6 +35,8 @@ impl AnnotationTool {
             Self::Pen => "pen",
             Self::Arrow => "arrow",
             Self::Rectangle => "rect",
+            Self::Pixelate => "pixel",
+            Self::Spotlight => "focus",
         }
     }
 
@@ -33,6 +45,8 @@ impl AnnotationTool {
             "pen" => Self::Pen,
             "arrow" => Self::Arrow,
             "rect" => Self::Rectangle,
+            "pixel" => Self::Pixelate,
+            "focus" => Self::Spotlight,
             _ => return None,
         })
     }

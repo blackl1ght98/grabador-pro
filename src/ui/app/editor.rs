@@ -184,7 +184,7 @@ impl App {
 fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     let mut close = false;
     // Atajos del editor: espacio reproducir/pausar, F8 deshacer, F9 exportar.
-    let (space, undo_key, redo_key, export_key, delete_key) = ui.input(|input| {
+    let (space, undo_key, redo_key, export_key, delete_key, split_key) = ui.input(|input| {
         let control = input.modifiers.ctrl;
         (
             input.key_pressed(egui::Key::Space),
@@ -194,6 +194,7 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
                 || (control && input.modifiers.shift && input.key_pressed(egui::Key::Z)),
             input.key_pressed(egui::Key::F9),
             input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace),
+            control && input.key_pressed(egui::Key::B),
         )
     });
     if space {
@@ -204,6 +205,9 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     }
     if redo_key {
         redo(editor);
+    }
+    if split_key {
+        split_at_playhead(editor);
     }
     if delete_key {
         if editor.selected.is_some() || editor.selected_cut.is_some() {
@@ -1409,6 +1413,46 @@ fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
                 painter.line_segment([to, end], style);
             }
         }
+        AnnotationTool::Pixelate => {
+            let from = map(stroke.points[0]);
+            let to = map(*stroke.points.last().unwrap());
+            let area = Rect::from_two_pos(from, to);
+            painter.rect_filled(area, 2.0, Color32::from_gray(110).gamma_multiply(0.45));
+            painter.rect_stroke(area, 2.0, style);
+        }
+        AnnotationTool::Spotlight => {
+            let from = map(stroke.points[0]);
+            let to = map(*stroke.points.last().unwrap());
+            let bbox = Rect::from_two_pos(from, to);
+            let dark = Color32::from_black_alpha(110);
+            painter.rect_filled(
+                Rect::from_min_max(rect.min, egui::pos2(rect.right(), bbox.top())),
+                0.0,
+                dark,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(egui::pos2(rect.left(), bbox.bottom()), rect.max),
+                0.0,
+                dark,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(rect.left(), bbox.top()),
+                    egui::pos2(bbox.left(), bbox.bottom()),
+                ),
+                0.0,
+                dark,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(bbox.right(), bbox.top()),
+                    egui::pos2(rect.right(), bbox.bottom()),
+                ),
+                0.0,
+                dark,
+            );
+            painter.rect_stroke(bbox, 12.0, style);
+        }
     }
 }
 
@@ -1779,4 +1823,32 @@ fn snap_seconds(editor: &EditorState, value: f64, tolerance: f64) -> f64 {
         .filter(|target| (target - value).abs() <= tolerance)
         .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
         .unwrap_or(value)
+}
+
+/// Divide en el cabezal los trazos que lo cruzan.
+fn split_at_playhead(editor: &mut EditorState) {
+    let at = editor.playhead;
+    let crosses = |timed: &EditorStroke| timed.start + 0.05 < at && at + 0.05 < timed.end;
+    if !editor.strokes.iter().any(crosses) {
+        return;
+    }
+    push_undo(editor);
+    let mut result = Vec::with_capacity(editor.strokes.len() + 2);
+    for timed in editor.strokes.drain(..) {
+        if crosses(&timed) {
+            result.push(EditorStroke {
+                stroke: timed.stroke.clone(),
+                start: timed.start,
+                end: at,
+            });
+            result.push(EditorStroke {
+                stroke: timed.stroke,
+                start: at,
+                end: timed.end,
+            });
+        } else {
+            result.push(timed);
+        }
+    }
+    editor.strokes = result;
 }

@@ -1241,6 +1241,16 @@ pub(crate) fn draw_stroke(buffer: &mut [u8], width: u32, height: u32, stroke: &S
                 draw_segment(buffer, width, height, to, end, thickness, stroke.color);
             }
         }
+        AnnotationTool::Pixelate => {
+            let from = to_px(stroke.points[0]);
+            let to = to_px(*stroke.points.last().unwrap());
+            pixelate_rect(buffer, width, height, from, to);
+        }
+        AnnotationTool::Spotlight => {
+            let from = to_px(stroke.points[0]);
+            let to = to_px(*stroke.points.last().unwrap());
+            spotlight(buffer, width, height, from, to);
+        }
     }
 }
 
@@ -1310,5 +1320,73 @@ mod annotation_tests {
         // Lejos de la línea no se pinta nada.
         let far = ((10 * width + 50) * 4) as usize;
         assert_eq!(buffer[far + 2], 0);
+    }
+}
+
+/// Pixelado (mosaico) del rectángulo indicado.
+fn pixelate_rect(buffer: &mut [u8], width: u32, height: u32, from: (f32, f32), to: (f32, f32)) {
+    let block = (width / 120).max(8) as i32;
+    let left = from.0.min(to.0).max(0.0) as i32;
+    let right = from.0.max(to.0).min(width as f32 - 1.0) as i32;
+    let top = from.1.min(to.1).max(0.0) as i32;
+    let bottom = from.1.max(to.1).min(height as f32 - 1.0) as i32;
+    let mut y = top;
+    while y <= bottom {
+        let mut x = left;
+        while x <= right {
+            let block_w = block.min(right - x + 1);
+            let block_h = block.min(bottom - y + 1);
+            let mut sum = [0u32; 3];
+            let mut count = 0u32;
+            for py in y..y + block_h {
+                let buffer_y = (height as i32 - 1 - py) as usize;
+                for px in x..x + block_w {
+                    let index = (buffer_y * width as usize + px as usize) * 4;
+                    for channel in 0..3 {
+                        sum[channel] += buffer[index + channel] as u32;
+                    }
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            let average = [
+                (sum[0] / count) as u8,
+                (sum[1] / count) as u8,
+                (sum[2] / count) as u8,
+            ];
+            for py in y..y + block_h {
+                let buffer_y = (height as i32 - 1 - py) as usize;
+                for px in x..x + block_w {
+                    let index = (buffer_y * width as usize + px as usize) * 4;
+                    buffer[index..index + 3].copy_from_slice(&average);
+                }
+            }
+            x += block;
+        }
+        y += block;
+    }
+}
+
+/// Oscurece todo salvo una elipse (foco).
+fn spotlight(buffer: &mut [u8], width: u32, height: u32, from: (f32, f32), to: (f32, f32)) {
+    let center_x = (from.0 + to.0) / 2.0;
+    let center_y = (from.1 + to.1) / 2.0;
+    let radius_x = ((to.0 - from.0).abs() / 2.0).max(8.0);
+    let radius_y = ((to.1 - from.1).abs() / 2.0).max(8.0);
+    const DARKEN: f32 = 0.45;
+    for y in 0..height as usize {
+        let image_y = height as usize - 1 - y;
+        let dy = (image_y as f32 - center_y) / radius_y;
+        let row = y * width as usize * 4;
+        for x in 0..width as usize {
+            let dx = (x as f32 - center_x) / radius_x;
+            if dx * dx + dy * dy <= 1.0 {
+                continue;
+            }
+            let index = row + x * 4;
+            for channel in 0..3 {
+                buffer[index + channel] = (buffer[index + channel] as f32 * DARKEN) as u8;
+            }
+        }
     }
 }
