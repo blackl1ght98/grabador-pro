@@ -783,6 +783,13 @@ impl Recorder {
             }
             if let Err(error) = std::fs::rename(&temp_path, &final_path) {
                 warning = Some(format!("No se pudo guardar el video final: {error}"));
+            } else {
+                // Índice al principio para poder compartirlo y reproducirlo
+                // sin descargarlo entero.
+                match super::mp4::fast_start(&final_path) {
+                    Ok(_) => {}
+                    Err(error) => diag!("No se pudo optimizar el MP4: {error:#}"),
+                }
             }
         }
 
