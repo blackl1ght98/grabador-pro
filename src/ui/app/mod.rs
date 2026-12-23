@@ -1012,16 +1012,26 @@ impl App {
                     .and_then(|name| name.to_str())
                     .unwrap_or_default()
                     .to_owned();
-                let info: Option<serde_json::Value> =
-                    std::fs::read_to_string(path.with_file_name(format!("{stem}.grabador.json")))
-                        .ok()
-                        .and_then(|text| serde_json::from_str(&text).ok());
+                let (metadata_path, thumbnail_path) = metadata_paths(&path);
+                // Compatibilidad con versiones que lo guardaban junto al vídeo.
+                let metadata_file = if metadata_path.exists() {
+                    metadata_path
+                } else {
+                    path.with_file_name(format!("{stem}.grabador.json"))
+                };
+                let thumbnail_file = if thumbnail_path.exists() {
+                    thumbnail_path
+                } else {
+                    path.with_file_name(format!("{stem}.mini.png"))
+                };
+                let info: Option<serde_json::Value> = std::fs::read_to_string(&metadata_file)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok());
                 // Grabaciones propias: las antiguas por nombre, las nuevas
                 // por su archivo de metadatos (la plantilla puede cambiar).
                 if !stem.starts_with("Grabacion") && info.is_none() {
                     continue;
                 }
-                let thumbnail = path.with_file_name(format!("{stem}.mini.png"));
                 items.push(RecordingInfo {
                     path,
                     size: metadata.len(),
@@ -1035,7 +1045,7 @@ impl App {
                         .and_then(|value| value.get("resolucion"))
                         .and_then(|value| value.as_str())
                         .map(str::to_owned),
-                    thumbnail: thumbnail.exists().then_some(thumbnail),
+                    thumbnail: thumbnail_file.exists().then_some(thumbnail_file),
                     markers: info
                         .as_ref()
                         .and_then(|value| value.get("marcadores"))
@@ -1272,15 +1282,13 @@ impl App {
         }
     }
 
-    /// Guarda miniatura y metadatos junto al video para el historial.
+    /// Guarda miniatura y metadatos en la carpeta de datos de la app (no
+    /// junto al vídeo, para no ensuciar la carpeta de grabaciones).
     fn save_recording_metadata(&self, path: &Path) {
-        let stem = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("grabacion");
-        let Some(directory) = path.parent() else {
-            return;
-        };
+        let (metadata_path, thumbnail_path) = metadata_paths(path);
+        if let Some(directory) = metadata_path.parent() {
+            let _ = std::fs::create_dir_all(directory);
+        }
         let metadata = serde_json::json!({
             "duracion": self.last_duration,
             "resolucion": self.last_resolution,
@@ -1289,11 +1297,11 @@ impl App {
             "marcadores": self.markers,
         });
         if let Ok(text) = serde_json::to_string_pretty(&metadata) {
-            let _ = std::fs::write(directory.join(format!("{stem}.grabador.json")), text);
+            let _ = std::fs::write(metadata_path, text);
         }
         if let Some(preview) = &self.last_preview {
             let _ = image::save_buffer(
-                directory.join(format!("{stem}.mini.png")),
+                thumbnail_path,
                 &preview.rgba,
                 preview.width as u32,
                 preview.height as u32,
@@ -1674,4 +1682,28 @@ fn parse_webcam_position(text: &str) -> (f32, f32) {
         [x, y] => (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)),
         _ => (1.0, 1.0),
     }
+}
+
+/// Clave estable por vídeo para su miniatura y metadatos en la caché.
+fn metadata_key(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("grabacion");
+    let mut hash = 1469598103934665603u64;
+    for byte in path.to_string_lossy().to_lowercase().bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    format!("{stem}-{hash:016x}")
+}
+
+/// Rutas de la miniatura y los metadatos de un vídeo (en la carpeta de datos).
+fn metadata_paths(path: &Path) -> (PathBuf, PathBuf) {
+    let directory = crate::platform::config_store::data_dir().join("historial");
+    let key = metadata_key(path);
+    (
+        directory.join(format!("{key}.json")),
+        directory.join(format!("{key}.png")),
+    )
 }

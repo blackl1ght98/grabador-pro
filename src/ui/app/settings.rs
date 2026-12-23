@@ -685,6 +685,10 @@ impl App {
                                     directory.join(format!("{stem}.mini.png")),
                                 );
                             }
+                            // Miniatura y metadatos de la caché del historial.
+                            let (metadata_path, thumbnail_path) = metadata_paths(&path);
+                            let _ = std::fs::remove_file(metadata_path);
+                            let _ = std::fs::remove_file(thumbnail_path);
                             let _ = std::fs::remove_file(path);
                             self.history_textures.clear();
                             self.last_history_refresh = Instant::now()
