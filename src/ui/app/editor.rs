@@ -246,13 +246,7 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
             .map(|cut| cut.end)
         {
             editor.playhead = cut_end;
-            if let Some(decoder) = editor.decoder.as_mut() {
-                // Búsqueda directa: no se decodifica todo el corte.
-                let _ = decoder.seek(Duration::from_secs_f64(cut_end));
-                editor.frame_time = cut_end - 0.001;
-            }
-            let target = editor.playhead;
-            advance_to(editor, ui.ctx(), target);
+            skip_to(editor, ui.ctx(), cut_end);
         }
         if editor.playhead >= editor.trim_end {
             editor.playing = false;
@@ -1426,4 +1420,41 @@ fn snap_seconds(editor: &EditorState, value: f64, tolerance: f64) -> f64 {
         .filter(|target| (target - value).abs() <= tolerance)
         .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
         .unwrap_or(value)
+}
+
+/// Salta a un instante descartando fotogramas: garantiza alcanzarlo aunque
+/// la búsqueda del decodificador no funcione (sin subir cada uno a la GPU).
+fn skip_to(editor: &mut EditorState, ctx: &egui::Context, target: f64) {
+    if let Some(decoder) = editor.decoder.as_mut() {
+        let _ = decoder.seek(Duration::from_secs_f64(target));
+    }
+    editor.frame_time = target - 0.001;
+    let mut latest: Option<Vec<u8>> = None;
+    let mut decoded = 0;
+    while editor.frame_time < target && decoded < 240 {
+        let sample = match editor.decoder.as_mut() {
+            Some(decoder) => decoder.next_sample(),
+            None => return,
+        };
+        match sample {
+            Ok(Sample::Video(frame)) => {
+                editor.frame_time = frame.timestamp.as_secs_f64();
+                latest = Some(frame.to_rgba());
+                decoded += 1;
+            }
+            Ok(Sample::Audio { .. }) => continue,
+            Ok(Sample::End) => {
+                editor.playing = false;
+                break;
+            }
+            Err(error) => {
+                editor.error = Some(format!("{error:#}"));
+                editor.playing = false;
+                break;
+            }
+        }
+    }
+    if let Some(rgba) = latest {
+        upload_frame(editor, ctx, rgba);
+    }
 }
