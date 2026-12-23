@@ -18,10 +18,28 @@ impl AnnotationTool {
             Self::Rectangle => "Rectángulo",
         }
     }
+
+    /// Identificador estable para guardar proyectos.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Pen => "pen",
+            Self::Arrow => "arrow",
+            Self::Rectangle => "rect",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "pen" => Self::Pen,
+            "arrow" => Self::Arrow,
+            "rect" => Self::Rectangle,
+            _ => return None,
+        })
+    }
 }
 
 /// Un trazo dibujado por el usuario.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub tool: AnnotationTool,
     /// Color en RGB.

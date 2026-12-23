@@ -272,11 +272,11 @@ impl VideoDecoder {
                 buffer.Unlock()?;
 
                 if stream == self.video_stream {
-                    let stride =
-                        self.reader
-                            .GetCurrentMediaType(self.video_stream)?
-                            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                            .unwrap_or(self.info.width as u32 * 4) as i32;
+                    let stride = self
+                        .reader
+                        .GetCurrentMediaType(self.video_stream)?
+                        .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                        .unwrap_or(self.info.width * 4) as i32;
                     return Ok(Sample::Video(convert_frame(
                         &bytes,
                         self.info.width,

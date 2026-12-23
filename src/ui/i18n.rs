@@ -137,9 +137,12 @@ fn english(text: &str) -> Option<&'static str> {
         "Se dibuja al reproducir: el trazo dura 3 s desde el cabezal." => {
             "Drawn during playback: each stroke lasts 3 s from the playhead."
         }
-        "Atajos: Espacio reproducir/pausar · F8 deshacer · F9 exportar." => {
-            "Shortcuts: Space play/pause · F8 undo · F9 export."
+        "Atajos: Espacio reproducir/pausar · Ctrl+Z deshacer · Ctrl+Y rehacer · F9 exportar." => {
+            "Shortcuts: Space play/pause · Ctrl+Z undo · Ctrl+Y redo · F9 export."
         }
+        "Guardar" => "Save",
+        "Rehacer" => "Redo",
+        "Proyecto guardado: {}" => "Project saved: {}",
         "Trazos" => "Strokes",
         "Todo" => "All",
         "Abrir vídeo…" => "Open video…",

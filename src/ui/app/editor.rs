@@ -21,6 +21,7 @@ use eframe::egui::Stroke as PaintStroke;
 use super::*;
 
 /// Trazo colocado en la línea de tiempo.
+#[derive(Clone)]
 pub(super) struct EditorStroke {
     stroke: Stroke,
     start: f64,
@@ -64,6 +65,11 @@ pub(super) struct EditorState {
     view_start: f64,
     /// Trazo seleccionado en la línea de tiempo o la lista.
     selected: Option<usize>,
+    /// Historial de cambios para deshacer/rehacer.
+    undo: Vec<EditSnapshot>,
+    redo: Vec<EditSnapshot>,
+    /// Mensaje breve de estado (proyecto guardado, etc.).
+    status: Option<(String, Instant)>,
     /// Tramos que se eliminan al exportar.
     cuts: Vec<crate::domain::edit::Cut>,
     cut_mode: bool,
@@ -97,6 +103,9 @@ impl EditorState {
             zoom: 1.0,
             view_start: 0.0,
             selected: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            status: None,
             cuts: Vec::new(),
             cut_mode: false,
             cut_drag: None,
@@ -115,6 +124,12 @@ impl EditorState {
                 state.decoder = Some(decoder);
             }
             Err(error) => state.error = Some(format!("{error:#}")),
+        }
+        // Si hay un proyecto guardado para este vídeo, se retoma.
+        if let Ok(text) = std::fs::read_to_string(project_path(&state))
+            && let Some(project) = crate::domain::edit::Project::from_json(&text)
+        {
+            apply_project(&mut state, project);
         }
         state
     }
@@ -165,10 +180,14 @@ impl App {
 fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
     let mut close = false;
     // Atajos del editor: espacio reproducir/pausar, F8 deshacer, F9 exportar.
-    let (space, undo_key, export_key, delete_key) = ui.input(|input| {
+    let (space, undo_key, redo_key, export_key, delete_key) = ui.input(|input| {
+        let control = input.modifiers.ctrl;
         (
             input.key_pressed(egui::Key::Space),
-            input.key_pressed(egui::Key::F8),
+            (control && input.key_pressed(egui::Key::Z) && !input.modifiers.shift)
+                || input.key_pressed(egui::Key::F8),
+            (control && input.key_pressed(egui::Key::Y))
+                || (control && input.modifiers.shift && input.key_pressed(egui::Key::Z)),
             input.key_pressed(egui::Key::F9),
             input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace),
         )
@@ -177,10 +196,15 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         toggle_play(editor);
     }
     if undo_key {
-        editor.strokes.pop();
-        editor.selected = None;
+        undo(editor);
+    }
+    if redo_key {
+        redo(editor);
     }
     if delete_key {
+        if editor.selected.is_some() || editor.selected_cut.is_some() {
+            push_undo(editor);
+        }
         if let Some(index) = editor.selected {
             editor.strokes.remove(index);
             editor.selected = None;
@@ -252,7 +276,36 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
         }
     }
 
-    // Cabecera con el nombre del archivo.
+    // Barra de acciones del editor.
+    ui.horizontal(|ui| {
+        if widgets::ghost_button(ui, "Abrir", true).clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("Vídeo MP4", &["mp4"])
+                .pick_file()
+        {
+            *editor = EditorState::open(path);
+        }
+        if widgets::ghost_button(ui, "Guardar", true).clicked() {
+            let message = save_project(editor);
+            editor.status = Some((message, Instant::now()));
+        }
+        ui.separator();
+        if widgets::ghost_button(ui, "Deshacer", !editor.undo.is_empty()).clicked() {
+            undo(editor);
+        }
+        if widgets::ghost_button(ui, "Rehacer", !editor.redo.is_empty()).clicked() {
+            redo(editor);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::ghost_button(ui, "Cerrar", true).clicked() {
+                close = true;
+            }
+            if widgets::accent_button(ui, "Exportar", editor.export.is_none()).clicked() {
+                start_export(editor);
+            }
+        });
+    });
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(
             i18n::rich_text(
@@ -263,12 +316,44 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
                     .to_string_lossy()
                     .to_string(),
             )
-            .size(14.0)
-            .color(theme::text()),
+            .size(11.0)
+            .color(theme::muted()),
         );
+        if let Some((message, time)) = &editor.status
+            && time.elapsed() < Duration::from_secs(6)
+        {
+            ui.label(
+                i18n::rich_text(message.as_str())
+                    .size(10.5)
+                    .color(theme::teal()),
+            );
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::ghost_button(ui, "Cerrar", true).clicked() {
-                close = true;
+            if let Some(job) = &editor.export {
+                let progress = job.progress.load(Ordering::Relaxed) as f32 / 100.0;
+                ui.add(
+                    egui::ProgressBar::new(progress)
+                        .desired_width(180.0)
+                        .text(i18n::t("Exportando…")),
+                );
+            } else if let Some(path) = &editor.exported {
+                if widgets::ghost_button(ui, "Abrir carpeta", true).clicked()
+                    && let Some(directory) = path.parent()
+                {
+                    let _ = std::process::Command::new("explorer")
+                        .arg(directory)
+                        .spawn();
+                }
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                ui.label(
+                    i18n::rich_text(i18n::tr_args("Exportado: {}", &[&name]))
+                        .size(10.5)
+                        .color(theme::teal()),
+                );
             }
         });
     });
@@ -384,6 +469,7 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
         {
             let start = editor.playhead;
             let end = (start + 3.0).min(editor.duration());
+            push_undo(editor);
             editor.strokes.push(EditorStroke { stroke, start, end });
         }
 
@@ -422,6 +508,8 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     let span = duration / editor.zoom;
     editor.view_start = editor.view_start.clamp(0.0, (duration - span).max(0.0));
     let view_start = editor.view_start;
+    // Tolerancia del ajuste magnético: 6 px en segundos.
+    let snap = span / area.width().max(1.0) as f64 * 6.0;
     let to_x = |seconds: f64| area.left() + ((seconds - view_start) / span) as f32 * area.width();
     let from_x = |x: f32| {
         (view_start + ((x - area.left()) / area.width()) as f64 * span).clamp(0.0, duration)
@@ -476,6 +564,9 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 break;
             }
         }
+        if hit.is_some() {
+            push_undo(editor);
+        }
         editor.timeline_drag = if let Some((index, offset)) = hit {
             editor.selected = Some(index);
             editor.selected_cut = None;
@@ -496,7 +587,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     if strokes_response.dragged()
         && let Some(position) = strokes_response.interact_pointer_pos()
     {
-        apply_timeline_drag(editor, from_x(position.x), duration);
+        apply_timeline_drag(editor, from_x(position.x), duration, snap);
     }
     if strokes_response.drag_stopped() {
         if editor.timeline_drag == Some(TimelineDrag::Playhead) {
@@ -528,6 +619,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 end: a.max(b),
             };
             if cut.length() > 0.1 {
+                push_undo(editor);
                 editor.cuts.push(cut);
                 editor.cuts = crate::domain::edit::normalize(&editor.cuts);
             }
@@ -548,6 +640,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
                 }
             }
             if let Some((index, left, right)) = hit {
+                push_undo(editor);
                 editor.selected_cut = Some(index);
                 editor.selected = None;
                 editor.timeline_drag = if (x - left).abs() < 8.0 {
@@ -567,7 +660,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         if cuts_response.dragged()
             && let Some(position) = cuts_response.interact_pointer_pos()
         {
-            apply_timeline_drag(editor, from_x(position.x), duration);
+            apply_timeline_drag(editor, from_x(position.x), duration, snap);
         }
         if cuts_response.drag_stopped() {
             editor.cuts = crate::domain::edit::normalize(&editor.cuts);
@@ -589,10 +682,13 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     }
 
     // Pista de recorte: se arrastra el extremo más cercano.
+    if trim_response.drag_started() {
+        push_undo(editor);
+    }
     if trim_response.dragged()
         && let Some(position) = trim_response.interact_pointer_pos()
     {
-        let seconds = from_x(position.x);
+        let seconds = snap_seconds(editor, from_x(position.x), snap);
         if (to_x(editor.trim_start) - position.x).abs()
             <= (to_x(editor.trim_end) - position.x).abs()
         {
@@ -840,10 +936,6 @@ fn playback_controls(editor: &mut EditorState, ui: &mut egui::Ui) {
 /// Inspector derecho: propiedades contextuales y exportación al final.
 fn inspector_panel(editor: &mut EditorState, ui: &mut egui::Ui) {
     inspector_fields(editor, ui);
-    ui.add_space(4.0);
-    widgets::hairline(ui);
-    ui.add_space(6.0);
-    export_block(editor, ui);
 }
 
 fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
@@ -969,11 +1061,13 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if widgets::ghost_button(ui, "Deshacer", true).clicked() {
-                editor.strokes.pop();
+                undo(editor);
             }
             if widgets::ghost_button(ui, "Borrar todo", true).clicked() {
+                push_undo(editor);
                 editor.strokes.clear();
                 editor.cuts.clear();
+                editor.selected = None;
                 editor.selected_cut = None;
             }
         });
@@ -984,10 +1078,12 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
         editor.selected_cut = None;
     }
     if let Some(index) = remove_stroke {
+        push_undo(editor);
         editor.strokes.remove(index);
         editor.selected = None;
     }
     if let Some(index) = remove_cut {
+        push_undo(editor);
         editor.cuts.remove(index);
         editor.selected_cut = None;
         editor.cuts = crate::domain::edit::normalize(&editor.cuts);
@@ -1015,39 +1111,6 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
                 .suffix(" s"),
         );
     });
-}
-
-/// Acción principal del editor, siempre visible al pie del inspector.
-fn export_block(editor: &mut EditorState, ui: &mut egui::Ui) {
-    widgets::section_title(ui, "Exportar");
-    ui.add_space(4.0);
-    if let Some(job) = &editor.export {
-        let progress = job.progress.load(Ordering::Relaxed) as f32 / 100.0;
-        ui.add(egui::ProgressBar::new(progress).text(i18n::t("Exportando…")));
-    } else if widgets::accent_button(ui, "Exportar vídeo editado", true).clicked() {
-        start_export(editor);
-    }
-    if let Some(path) = &editor.exported {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        ui.add_space(2.0);
-        ui.label(
-            i18n::rich_text(i18n::tr_args("Exportado: {}", &[&name]))
-                .size(10.5)
-                .color(theme::teal()),
-        );
-        if widgets::ghost_button(ui, "Abrir carpeta", true).clicked()
-            && let Some(directory) = path.parent()
-        {
-            let _ = std::process::Command::new("explorer")
-                .arg(directory)
-                .spawn();
-        }
-    }
-    ui.add_space(4.0);
 }
 
 /// Decodifica hasta alcanzar el instante pedido.
@@ -1404,7 +1467,19 @@ fn zoom_by(editor: &mut EditorState, factor: f64) {
 }
 
 /// Aplica el arrastre en curso sobre trazos o recorte.
-fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64) {
+fn apply_timeline_drag(editor: &mut EditorState, seconds: f64, duration: f64, snap: f64) {
+    // Ajuste magnético en los movimientos y estirados.
+    let seconds = match editor.timeline_drag {
+        Some(
+            TimelineDrag::MoveStroke(..)
+            | TimelineDrag::ResizeStart(..)
+            | TimelineDrag::ResizeEnd(..)
+            | TimelineDrag::MoveCut(..)
+            | TimelineDrag::ResizeCutStart(..)
+            | TimelineDrag::ResizeCutEnd(..),
+        ) => snap_seconds(editor, seconds, snap),
+        _ => seconds,
+    };
     match editor.timeline_drag {
         Some(TimelineDrag::Playhead) => {
             editor.playhead = seconds.clamp(editor.trim_start, editor.trim_end);
@@ -1455,4 +1530,131 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
         [38.0, 18.0],
         egui::Label::new(i18n::rich_text(text).size(11.0).color(theme::muted())),
     );
+}
+
+/// Foto del estado editable, para el historial de deshacer.
+#[derive(Clone)]
+struct EditSnapshot {
+    strokes: Vec<EditorStroke>,
+    cuts: Vec<crate::domain::edit::Cut>,
+    trim_start: f64,
+    trim_end: f64,
+    selected: Option<usize>,
+    selected_cut: Option<usize>,
+}
+
+fn snapshot(editor: &EditorState) -> EditSnapshot {
+    EditSnapshot {
+        strokes: editor.strokes.clone(),
+        cuts: editor.cuts.clone(),
+        trim_start: editor.trim_start,
+        trim_end: editor.trim_end,
+        selected: editor.selected,
+        selected_cut: editor.selected_cut,
+    }
+}
+
+fn restore(editor: &mut EditorState, snap: EditSnapshot) {
+    editor.strokes = snap.strokes;
+    editor.cuts = snap.cuts;
+    editor.trim_start = snap.trim_start;
+    editor.trim_end = snap.trim_end;
+    editor.selected = snap.selected;
+    editor.selected_cut = snap.selected_cut;
+}
+
+/// Guarda el estado actual en el historial antes de un cambio.
+fn push_undo(editor: &mut EditorState) {
+    editor.undo.push(snapshot(editor));
+    if editor.undo.len() > 50 {
+        editor.undo.remove(0);
+    }
+    editor.redo.clear();
+}
+
+fn undo(editor: &mut EditorState) {
+    if let Some(previous) = editor.undo.pop() {
+        editor.redo.push(snapshot(editor));
+        restore(editor, previous);
+    }
+}
+
+fn redo(editor: &mut EditorState) {
+    if let Some(next) = editor.redo.pop() {
+        editor.undo.push(snapshot(editor));
+        restore(editor, next);
+    }
+}
+
+/// Ruta del proyecto de edición junto al vídeo.
+fn project_path(editor: &EditorState) -> PathBuf {
+    editor.path.with_extension("gproj.json")
+}
+
+/// Guarda el proyecto junto al vídeo; devuelve un mensaje de estado.
+fn save_project(editor: &mut EditorState) -> String {
+    let project = crate::domain::edit::Project {
+        trim_start: editor.trim_start,
+        trim_end: editor.trim_end,
+        cuts: editor.cuts.clone(),
+        strokes: editor
+            .strokes
+            .iter()
+            .map(|timed| crate::domain::edit::TimedStroke {
+                stroke: timed.stroke.clone(),
+                start: timed.start,
+                end: timed.end,
+            })
+            .collect(),
+    };
+    let path = project_path(editor);
+    match std::fs::write(&path, project.to_json()) {
+        Ok(()) => i18n::tr_args(
+            "Proyecto guardado: {}",
+            &[&path.file_name().unwrap_or_default().to_string_lossy()],
+        ),
+        Err(error) => format!("{error}"),
+    }
+}
+
+/// Aplica un proyecto guardado sobre el estado actual.
+fn apply_project(editor: &mut EditorState, project: crate::domain::edit::Project) {
+    editor.trim_start = project.trim_start;
+    editor.trim_end = project.trim_end;
+    editor.cuts = project.cuts;
+    editor.strokes = project
+        .strokes
+        .into_iter()
+        .map(|timed| EditorStroke {
+            stroke: timed.stroke,
+            start: timed.start,
+            end: timed.end,
+        })
+        .collect();
+    editor.selected = None;
+    editor.selected_cut = None;
+    editor.undo.clear();
+    editor.redo.clear();
+}
+
+/// Ajusta un instante a los puntos cercanos (cabezal, bordes de trazo o corte,
+/// recorte) dentro de una tolerancia en segundos.
+fn snap_seconds(editor: &EditorState, value: f64, tolerance: f64) -> f64 {
+    if tolerance <= 0.0 {
+        return value;
+    }
+    let mut targets = vec![0.0, editor.trim_start, editor.trim_end, editor.playhead];
+    for cut in &editor.cuts {
+        targets.push(cut.start);
+        targets.push(cut.end);
+    }
+    for timed in &editor.strokes {
+        targets.push(timed.start);
+        targets.push(timed.end);
+    }
+    targets
+        .into_iter()
+        .filter(|target| (target - value).abs() <= tolerance)
+        .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
+        .unwrap_or(value)
 }
