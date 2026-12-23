@@ -525,6 +525,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         )
     };
     let ruler_rect = Rect::from_min_size(area.left_top(), egui::vec2(area.width(), ruler));
+    let playhead_x = to_x(editor.playhead);
 
     // ----- Interacción -----
     let ruler_response = ui.interact(ruler_rect, ui.id().with("regla"), Sense::click_and_drag());
@@ -559,34 +560,42 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         && let Some(position) = strokes_response.interact_pointer_pos()
     {
         let x = position.x;
-        let mut hit: Option<(usize, f64)> = None;
-        for (index, timed) in editor.strokes.iter().enumerate().rev() {
-            let left = to_x(timed.start);
-            let right = to_x(timed.end).max(left + 3.0);
-            if x >= left - 3.0 && x <= right + 3.0 {
-                hit = Some((index, from_x(x) - timed.start));
-                break;
-            }
-        }
-        if hit.is_some() {
-            push_undo(editor);
-        }
-        editor.timeline_drag = if let Some((index, offset)) = hit {
-            editor.selected = Some(index);
-            editor.selected_cut = None;
-            let left = to_x(editor.strokes[index].start);
-            let right = to_x(editor.strokes[index].end).max(left + 3.0);
-            if (x - left).abs() < 8.0 {
-                Some(TimelineDrag::ResizeStart(index))
-            } else if (x - right).abs() < 8.0 {
-                Some(TimelineDrag::ResizeEnd(index))
-            } else {
-                Some(TimelineDrag::MoveStroke(index, offset))
-            }
+        // El cabezal tiene prioridad y una zona de agarre generosa.
+        if (x - playhead_x).abs() <= 6.0 {
+            editor.timeline_drag = Some(TimelineDrag::Playhead);
         } else {
-            editor.selected = None;
-            Some(TimelineDrag::Playhead)
-        };
+            let mut hit: Option<(usize, f64)> = None;
+            for (index, timed) in editor.strokes.iter().enumerate().rev() {
+                let left = to_x(timed.start);
+                let right = to_x(timed.end).max(left + 6.0);
+                if x >= left - 4.0 && x <= right + 4.0 {
+                    hit = Some((index, from_x(x) - timed.start));
+                    break;
+                }
+            }
+            if hit.is_some() {
+                push_undo(editor);
+            }
+            editor.timeline_drag = if let Some((index, offset)) = hit {
+                editor.selected = Some(index);
+                editor.selected_cut = None;
+                let left = to_x(editor.strokes[index].start);
+                let right = to_x(editor.strokes[index].end).max(left + 6.0);
+                // Los clips estrechos se mueven enteros; los bordes solo en
+                // los suficientemente anchos.
+                let edge = if right - left >= 20.0 { 7.0 } else { 0.0 };
+                if edge > 0.0 && (x - left).abs() < edge {
+                    Some(TimelineDrag::ResizeStart(index))
+                } else if edge > 0.0 && (x - right).abs() < edge {
+                    Some(TimelineDrag::ResizeEnd(index))
+                } else {
+                    Some(TimelineDrag::MoveStroke(index, offset))
+                }
+            } else {
+                editor.selected = None;
+                Some(TimelineDrag::Playhead)
+            };
+        }
     }
     if strokes_response.dragged()
         && let Some(position) = strokes_response.interact_pointer_pos()
@@ -634,31 +643,36 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             && let Some(position) = cuts_response.interact_pointer_pos()
         {
             let x = position.x;
-            let mut hit = None;
-            for (index, cut) in editor.cuts.iter().enumerate().rev() {
-                let left = to_x(cut.start);
-                let right = to_x(cut.end).max(left + 3.0);
-                if x >= left - 3.0 && x <= right + 3.0 {
-                    hit = Some((index, left, right));
-                    break;
-                }
-            }
-            if let Some((index, left, right)) = hit {
-                push_undo(editor);
-                editor.selected_cut = Some(index);
-                editor.selected = None;
-                editor.timeline_drag = if (x - left).abs() < 8.0 {
-                    Some(TimelineDrag::ResizeCutStart(index))
-                } else if (x - right).abs() < 8.0 {
-                    Some(TimelineDrag::ResizeCutEnd(index))
-                } else {
-                    Some(TimelineDrag::MoveCut(
-                        index,
-                        from_x(x) - editor.cuts[index].start,
-                    ))
-                };
+            if (x - playhead_x).abs() <= 6.0 {
+                editor.timeline_drag = Some(TimelineDrag::Playhead);
             } else {
-                editor.timeline_drag = None;
+                let mut hit = None;
+                for (index, cut) in editor.cuts.iter().enumerate().rev() {
+                    let left = to_x(cut.start);
+                    let right = to_x(cut.end).max(left + 6.0);
+                    if x >= left - 4.0 && x <= right + 4.0 {
+                        hit = Some((index, left, right));
+                        break;
+                    }
+                }
+                if let Some((index, left, right)) = hit {
+                    push_undo(editor);
+                    editor.selected_cut = Some(index);
+                    editor.selected = None;
+                    let edge = if right - left >= 20.0 { 7.0 } else { 0.0 };
+                    editor.timeline_drag = if edge > 0.0 && (x - left).abs() < edge {
+                        Some(TimelineDrag::ResizeCutStart(index))
+                    } else if edge > 0.0 && (x - right).abs() < edge {
+                        Some(TimelineDrag::ResizeCutEnd(index))
+                    } else {
+                        Some(TimelineDrag::MoveCut(
+                            index,
+                            from_x(x) - editor.cuts[index].start,
+                        ))
+                    };
+                } else {
+                    editor.timeline_drag = None;
+                }
             }
         }
         if cuts_response.dragged()
@@ -667,8 +681,21 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
             apply_timeline_drag(editor, from_x(position.x), duration, snap);
         }
         if cuts_response.drag_stopped() {
-            editor.cuts = crate::domain::edit::normalize(&editor.cuts);
-            editor.selected_cut = None;
+            match editor.timeline_drag {
+                Some(
+                    TimelineDrag::MoveCut(..)
+                    | TimelineDrag::ResizeCutStart(..)
+                    | TimelineDrag::ResizeCutEnd(..),
+                ) => {
+                    editor.cuts = crate::domain::edit::normalize(&editor.cuts);
+                    editor.selected_cut = None;
+                }
+                Some(TimelineDrag::Playhead) => {
+                    let target = editor.playhead;
+                    seek_to(editor, ui.ctx(), target);
+                }
+                _ => {}
+            }
             editor.timeline_drag = None;
         }
         if cuts_response.clicked()
@@ -685,42 +712,66 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         }
     }
 
-    // Pista de recorte: se arrastra el extremo más cercano.
+    // Pista de recorte: cabezal si se agarra su línea; si no, el extremo más
+    // cercano del recorte.
     if trim_response.drag_started() {
-        push_undo(editor);
+        if trim_response
+            .interact_pointer_pos()
+            .is_some_and(|position| (position.x - playhead_x).abs() <= 6.0)
+        {
+            editor.timeline_drag = Some(TimelineDrag::Playhead);
+        } else {
+            push_undo(editor);
+            editor.timeline_drag = None;
+        }
     }
     if trim_response.dragged()
         && let Some(position) = trim_response.interact_pointer_pos()
     {
-        let seconds = snap_seconds(editor, from_x(position.x), snap);
-        if (to_x(editor.trim_start) - position.x).abs()
-            <= (to_x(editor.trim_end) - position.x).abs()
-        {
-            editor.trim_start = seconds.min(editor.trim_end - 0.5).max(0.0);
-            editor.playhead = editor.playhead.max(editor.trim_start);
+        if editor.timeline_drag == Some(TimelineDrag::Playhead) {
+            editor.playhead = from_x(position.x).clamp(editor.trim_start, editor.trim_end);
         } else {
-            editor.trim_end = seconds.max(editor.trim_start + 0.5).min(duration);
-            editor.playhead = editor.playhead.min(editor.trim_end);
+            let seconds = snap_seconds(editor, from_x(position.x), snap);
+            if (to_x(editor.trim_start) - position.x).abs()
+                <= (to_x(editor.trim_end) - position.x).abs()
+            {
+                editor.trim_start = seconds.min(editor.trim_end - 0.5).max(0.0);
+                editor.playhead = editor.playhead.max(editor.trim_start);
+            } else {
+                editor.trim_end = seconds.max(editor.trim_start + 0.5).min(duration);
+                editor.playhead = editor.playhead.min(editor.trim_end);
+            }
         }
+    }
+    if trim_response.drag_stopped() {
+        if editor.timeline_drag == Some(TimelineDrag::Playhead) {
+            let target = editor.playhead;
+            seek_to(editor, ui.ctx(), target);
+        }
+        editor.timeline_drag = None;
     }
 
     // Cursores según lo que hay bajo el puntero.
     if let Some(position) = strokes_response.hover_pos() {
         let x = position.x;
         let mut icon = egui::CursorIcon::Default;
-        for timed in editor.strokes.iter().rev() {
-            let left = to_x(timed.start);
-            let right = to_x(timed.end).max(left + 3.0);
-            if x >= left - 3.0 && x <= right + 3.0 {
-                icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
-                    egui::CursorIcon::ResizeHorizontal
-                } else {
-                    egui::CursorIcon::Grab
-                };
-                break;
+        if (x - playhead_x).abs() <= 6.0 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else {
+            for timed in editor.strokes.iter().rev() {
+                let left = to_x(timed.start);
+                let right = to_x(timed.end).max(left + 6.0);
+                if x >= left - 3.0 && x <= right + 3.0 {
+                    icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
+                        egui::CursorIcon::ResizeHorizontal
+                    } else {
+                        egui::CursorIcon::Grab
+                    };
+                    break;
+                }
             }
+            ui.ctx().set_cursor_icon(icon);
         }
-        ui.ctx().set_cursor_icon(icon);
     }
     if let Some(position) = cuts_response.hover_pos() {
         let x = position.x;
@@ -732,7 +783,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         if !editor.cut_mode {
             for cut in editor.cuts.iter().rev() {
                 let left = to_x(cut.start);
-                let right = to_x(cut.end).max(left + 3.0);
+                let right = to_x(cut.end).max(left + 6.0);
                 if x >= left - 3.0 && x <= right + 3.0 {
                     icon = if (x - left).abs() < 8.0 || (x - right).abs() < 8.0 {
                         egui::CursorIcon::ResizeHorizontal
@@ -803,7 +854,7 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
         let left = to_x(timed.start);
         let block = Rect::from_min_max(
             egui::pos2(left, strokes_lane.top() + 5.0),
-            egui::pos2(to_x(timed.end).max(left + 3.0), strokes_lane.bottom() - 5.0),
+            egui::pos2(to_x(timed.end).max(left + 6.0), strokes_lane.bottom() - 5.0),
         );
         let color = Color32::from_rgb(
             timed.stroke.color[0],
@@ -877,6 +928,12 @@ fn tracks(editor: &mut EditorState, ui: &mut egui::Ui) {
     painter.line_segment(
         [egui::pos2(x, area.top()), egui::pos2(x, area.bottom())],
         PaintStroke::new(1.5_f32, theme::teal()),
+    );
+    // Tirador del cabezal para agarrarlo con comodidad.
+    painter.rect_filled(
+        Rect::from_center_size(egui::pos2(x, ruler_rect.center().y), egui::vec2(11.0, 14.0)),
+        Rounding::same(3.0),
+        theme::teal(),
     );
 }
 
