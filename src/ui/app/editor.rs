@@ -28,6 +28,33 @@ pub(super) struct EditorStroke {
     end: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportQuality {
+    Compact,
+    Balanced,
+    High,
+}
+
+impl ExportQuality {
+    const ALL: [ExportQuality; 3] = [Self::Compact, Self::Balanced, Self::High];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compacta",
+            Self::Balanced => "Equilibrada",
+            Self::High => "Alta",
+        }
+    }
+
+    fn bitrate(self) -> u32 {
+        match self {
+            Self::Compact => 8_000_000,
+            Self::Balanced => 14_000_000,
+            Self::High => 24_000_000,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum TimelineDrag {
     Playhead,
@@ -60,6 +87,12 @@ pub(super) struct EditorState {
     color: [u8; 3],
     current: Option<Stroke>,
     maximized: bool,
+    /// Texto que se colocará con la herramienta Texto.
+    text_input: String,
+    text_size: f32,
+    dragging_text: Option<usize>,
+    /// Calidad de la exportación.
+    quality: ExportQuality,
     trim_start: f64,
     trim_end: f64,
     /// Zoom de la línea de tiempo (1 = todo el vídeo) y desplazamiento.
@@ -103,6 +136,10 @@ impl EditorState {
             color: [255, 70, 84],
             current: None,
             maximized: false,
+            text_input: String::new(),
+            text_size: 0.06,
+            dragging_text: None,
+            quality: ExportQuality::Balanced,
             trim_start: 0.0,
             trim_end: 0.0,
             zoom: 1.0,
@@ -327,6 +364,14 @@ fn editor_ui(editor: &mut EditorState, ui: &mut egui::Ui) -> bool {
             if widgets::ghost_button(ui, "Cerrar", true).clicked() {
                 close = true;
             }
+            egui::ComboBox::from_id_salt("calidad-exportacion")
+                .selected_text(i18n::t(editor.quality.label()))
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    for quality in ExportQuality::ALL {
+                        ui.selectable_value(&mut editor.quality, quality, i18n::t(quality.label()));
+                    }
+                });
             if widgets::accent_button(ui, "Exportar", editor.export.is_none()).clicked() {
                 start_export(editor);
             }
@@ -469,38 +514,83 @@ fn preview_area(editor: &mut EditorState, ui: &mut egui::Ui) {
         if response.drag_started()
             && let Some(position) = response.interact_pointer_pos()
         {
-            editor.current = Some(Stroke {
-                tool: editor.tool,
-                color: editor.color,
-                width: 0.0035,
-                points: vec![to_norm(position)],
-            });
+            if editor.tool == AnnotationTool::Text {
+                // Coloca un título nuevo o mueve el seleccionado.
+                let anchor = to_norm(position);
+                let existing = editor.selected.filter(|index| {
+                    editor
+                        .strokes
+                        .get(*index)
+                        .is_some_and(|timed| timed.stroke.tool == AnnotationTool::Text)
+                });
+                push_undo(editor);
+                if let Some(index) = existing {
+                    editor.strokes[index].stroke.points = vec![anchor];
+                    editor.dragging_text = Some(index);
+                } else {
+                    let text = if editor.text_input.trim().is_empty() {
+                        i18n::t("Texto").to_owned()
+                    } else {
+                        editor.text_input.clone()
+                    };
+                    let start = editor.playhead;
+                    let end = (start + 3.0).min(editor.duration());
+                    editor.strokes.push(EditorStroke {
+                        stroke: Stroke {
+                            tool: AnnotationTool::Text,
+                            color: editor.color,
+                            width: editor.text_size,
+                            points: vec![anchor],
+                            text: Some(text),
+                        },
+                        start,
+                        end,
+                    });
+                    editor.selected = Some(editor.strokes.len() - 1);
+                    editor.dragging_text = Some(editor.strokes.len() - 1);
+                }
+            } else {
+                editor.current = Some(Stroke {
+                    tool: editor.tool,
+                    color: editor.color,
+                    width: 0.0035,
+                    points: vec![to_norm(position)],
+                    text: None,
+                });
+            }
         }
         if response.dragged()
             && let Some(position) = response.interact_pointer_pos()
-            && let Some(stroke) = &mut editor.current
         {
-            let point = to_norm(position);
-            let last = *stroke.points.last().unwrap();
-            let (dx, dy) = (point.0 - last.0, point.1 - last.1);
-            if (dx * dx + dy * dy).sqrt() > 0.003 {
-                match stroke.tool {
-                    AnnotationTool::Pen => stroke.points.push(point),
-                    _ => {
-                        stroke.points.truncate(1);
-                        stroke.points.push(point);
+            if let Some(index) = editor.dragging_text {
+                if let Some(timed) = editor.strokes.get_mut(index) {
+                    timed.stroke.points = vec![to_norm(position)];
+                }
+            } else if let Some(stroke) = &mut editor.current {
+                let point = to_norm(position);
+                let last = *stroke.points.last().unwrap();
+                let (dx, dy) = (point.0 - last.0, point.1 - last.1);
+                if (dx * dx + dy * dy).sqrt() > 0.003 {
+                    match stroke.tool {
+                        AnnotationTool::Pen => stroke.points.push(point),
+                        _ => {
+                            stroke.points.truncate(1);
+                            stroke.points.push(point);
+                        }
                     }
                 }
             }
         }
-        if response.drag_stopped()
-            && let Some(stroke) = editor.current.take()
-            && stroke.points.len() >= 2
-        {
-            let start = editor.playhead;
-            let end = (start + 3.0).min(editor.duration());
-            push_undo(editor);
-            editor.strokes.push(EditorStroke { stroke, start, end });
+        if response.drag_stopped() {
+            editor.dragging_text = None;
+            if let Some(stroke) = editor.current.take()
+                && stroke.points.len() >= 2
+            {
+                let start = editor.playhead;
+                let end = (start + 3.0).min(editor.duration());
+                push_undo(editor);
+                editor.strokes.push(EditorStroke { stroke, start, end });
+            }
         }
 
         let painter = ui.painter();
@@ -1196,6 +1286,35 @@ fn inspector_fields(editor: &mut EditorState, ui: &mut egui::Ui) {
             }
         });
         ui.add_space(8.0);
+        if editor.tool == AnnotationTool::Text {
+            widgets::field_label(ui, "Contenido");
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.text_input)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Título"),
+            );
+            ui.horizontal(|ui| {
+                ui.label(i18n::rich_text("Tamaño").size(11.0).color(theme::muted()));
+                ui.add(
+                    egui::DragValue::new(&mut editor.text_size)
+                        .speed(0.002)
+                        .range(0.02..=0.2),
+                );
+            });
+            // Edita el contenido del título seleccionado.
+            if let Some(index) = editor.selected
+                && editor
+                    .strokes
+                    .get(index)
+                    .is_some_and(|timed| timed.stroke.tool == AnnotationTool::Text)
+            {
+                let text = editor.text_input.clone();
+                if let Some(timed) = editor.strokes.get_mut(index) {
+                    timed.stroke.text = Some(text);
+                }
+            }
+            ui.add_space(8.0);
+        }
         ui.horizontal(|ui| {
             if widgets::ghost_button(ui, "Deshacer", true).clicked() {
                 undo(editor);
@@ -1379,6 +1498,7 @@ fn start_export(editor: &mut EditorState) {
             .collect(),
         progress: progress.clone(),
         cancel: cancel.clone(),
+        bitrate: editor.quality.bitrate(),
     };
     editor.playing = false;
     editor.exported = None;
@@ -1396,7 +1516,12 @@ fn start_export(editor: &mut EditorState) {
 
 /// Dibuja un trazo sobre la imagen de la vista previa.
 fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
-    if stroke.points.len() < 2 {
+    let minimum = if stroke.tool == AnnotationTool::Text {
+        1
+    } else {
+        2
+    };
+    if stroke.points.len() < minimum {
         return;
     }
     let color = Color32::from_rgb(stroke.color[0], stroke.color[1], stroke.color[2]);
@@ -1471,6 +1596,17 @@ fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &Stroke) {
                 dark,
             );
             painter.rect_stroke(bbox, 12.0, style);
+        }
+        AnnotationTool::Text => {
+            let anchor = map(stroke.points[0]);
+            let text = stroke.text.as_deref().unwrap_or("Texto");
+            painter.text(
+                anchor,
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional((stroke.width * rect.height()).max(10.0)),
+                color,
+            );
         }
     }
 }

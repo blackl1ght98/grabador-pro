@@ -8,10 +8,12 @@ pub enum AnnotationTool {
     Rectangle,
     Pixelate,
     Spotlight,
+    Text,
 }
 
 impl AnnotationTool {
-    pub const ALL: [AnnotationTool; 5] = [
+    pub const ALL: [AnnotationTool; 6] = [
+        Self::Text,
         Self::Pen,
         Self::Arrow,
         Self::Rectangle,
@@ -26,6 +28,7 @@ impl AnnotationTool {
             Self::Rectangle => "Rectángulo",
             Self::Pixelate => "Pixelar",
             Self::Spotlight => "Foco",
+            Self::Text => "Texto",
         }
     }
 
@@ -37,6 +40,7 @@ impl AnnotationTool {
             Self::Rectangle => "rect",
             Self::Pixelate => "pixel",
             Self::Spotlight => "focus",
+            Self::Text => "text",
         }
     }
 
@@ -47,6 +51,7 @@ impl AnnotationTool {
             "rect" => Self::Rectangle,
             "pixel" => Self::Pixelate,
             "focus" => Self::Spotlight,
+            "text" => Self::Text,
             _ => return None,
         })
     }
@@ -62,6 +67,8 @@ pub struct Stroke {
     pub width: f32,
     /// Puntos normalizados (0..1) respecto al área capturada.
     pub points: Vec<(f32, f32)>,
+    /// Contenido cuando la herramienta es texto.
+    pub text: Option<String>,
 }
 
 /// Trazos activos y si la anotación está habilitada.

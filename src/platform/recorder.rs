@@ -1182,7 +1182,13 @@ mod tests {
 
 /// Dibuja un trazo de anotación sobre el búfer BGRA (de abajo a arriba).
 pub(crate) fn draw_stroke(buffer: &mut [u8], width: u32, height: u32, stroke: &Stroke) {
-    if stroke.points.len() < 2 {
+    // El texto se ancla con un solo punto; el resto necesita dos.
+    let minimum = if stroke.tool == AnnotationTool::Text {
+        1
+    } else {
+        2
+    };
+    if stroke.points.len() < minimum {
         return;
     }
     let to_px = |(x, y): (f32, f32)| (x * width as f32, y * height as f32);
@@ -1251,6 +1257,19 @@ pub(crate) fn draw_stroke(buffer: &mut [u8], width: u32, height: u32, stroke: &S
             let to = to_px(*stroke.points.last().unwrap());
             spotlight(buffer, width, height, from, to);
         }
+        AnnotationTool::Text => {
+            if let Some(text) = &stroke.text {
+                super::text::draw_text(
+                    buffer,
+                    width,
+                    height,
+                    stroke.points[0],
+                    text,
+                    stroke.width,
+                    stroke.color,
+                );
+            }
+        }
     }
 }
 
@@ -1312,6 +1331,7 @@ mod annotation_tests {
             color: [255, 0, 0],
             width: 0.05,
             points: vec![(0.2, 0.5), (0.8, 0.5)],
+            text: None,
         };
         draw_stroke(&mut buffer, width, height, &stroke);
         // Línea horizontal en y=50 de la imagen: fila 49 del búfer invertido.

@@ -109,6 +109,7 @@ mod tests {
                     color: [255, 0, 0],
                     width: 0.004,
                     points: vec![(0.1, 0.2), (0.3, 0.4)],
+                    text: None,
                 },
                 start: 1.0,
                 end: 4.0,
@@ -178,6 +179,7 @@ impl Project {
                     "color": timed.stroke.color,
                     "grosor": timed.stroke.width,
                     "puntos": timed.stroke.points,
+                    "texto": timed.stroke.text,
                 })
             })
             .collect();
@@ -241,6 +243,10 @@ impl Project {
                             ],
                             width: item.get("grosor")?.as_f64()? as f32,
                             points,
+                            text: item
+                                .get("texto")
+                                .and_then(|value| value.as_str())
+                                .map(str::to_owned),
                         },
                         start: item.get("inicio")?.as_f64()?,
                         end: item.get("fin")?.as_f64()?,

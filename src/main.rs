@@ -149,6 +149,18 @@ fn main() -> eframe::Result {
                 color: [255, 70, 84],
                 width: 0.004,
                 points: vec![(0.2, 0.3), (0.7, 0.6)],
+                text: None,
+            },
+            start: 0.0,
+            end: 600.0,
+        };
+        let title = platform::media::TimedStroke {
+            stroke: domain::annotation::Stroke {
+                tool: domain::annotation::AnnotationTool::Text,
+                color: [61, 217, 194],
+                width: 0.08,
+                points: vec![(0.1, 0.1)],
+                text: Some("Grabador Pro".to_owned()),
             },
             start: 0.0,
             end: 600.0,
@@ -158,10 +170,11 @@ fn main() -> eframe::Result {
             output,
             start: 0.0,
             end: 600.0,
-            strokes: vec![stroke],
+            strokes: vec![stroke, title],
             cuts: cut.into_iter().collect(),
             progress,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bitrate: 14_000_000,
         }) {
             Ok(path) => println!("OK {}", path.display()),
             Err(error) => println!("ERROR {error:#}"),

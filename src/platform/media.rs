@@ -362,6 +362,8 @@ pub struct ExportOptions {
     pub progress: Arc<AtomicU32>,
     /// Bandera para cancelar la exportación en curso.
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Bits por segundo del vídeo exportado.
+    pub bitrate: u32,
 }
 
 /// Re-codifica la grabación aplicando los trazos activos en cada instante.
@@ -381,7 +383,7 @@ pub fn export(options: ExportOptions) -> Result<PathBuf> {
     let mut encoder = VideoEncoder::new(
         VideoSettingsBuilder::new(width, height)
             .sub_type(VideoSettingsSubType::H264)
-            .bitrate(14_000_000)
+            .bitrate(options.bitrate)
             .frame_rate(60),
         AudioSettingsBuilder::new(),
         ContainerSettingsBuilder::new(),
