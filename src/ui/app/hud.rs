@@ -178,19 +178,27 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(next));
                     hud.moved.store(true, Ordering::Relaxed);
                     // Repintado continuo: sin esto el HUD se mueve a tirones.
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(Duration::from_millis(8));
                     if shared.webcam_frame().is_some() {
+                        // El área capturada viene en píxeles físicos y la
+                        // posición del HUD en puntos: se convierte con el DPI.
+                        let scale = ctx.pixels_per_point();
                         let area = shared.capture_area();
+                        let (area_x, area_y) = (area.0 as f32 / scale, area.1 as f32 / scale);
                         let size = ctx
                             .input(|i| i.viewport().inner_rect.map(|rect| rect.size()))
                             .unwrap_or(egui::vec2(500.0, 58.0));
-                        let free_x = (area.2 as f32 - size.x).max(1.0);
-                        let free_y = (area.3 as f32 - size.y).max(1.0);
+                        let free_x = (area.2 as f32 / scale - size.x).max(1.0);
+                        let free_y = (area.3 as f32 / scale - size.y).max(1.0);
                         shared.set_webcam_position((
-                            ((next.x - area.0 as f32) / free_x).clamp(0.0, 1.0),
-                            ((next.y - area.1 as f32) / free_y).clamp(0.0, 1.0),
+                            ((next.x - area_x) / free_x).clamp(0.0, 1.0),
+                            ((next.y - area_y) / free_y).clamp(0.0, 1.0),
                         ));
                     }
+                }
+                if background.drag_stopped() {
+                    // Cada arrastre parte de la posición real de la ventana.
+                    *hud.position.lock().unwrap() = None;
                 }
             });
         // El cronómetro cambia cada segundo; con 200 ms sobra.
