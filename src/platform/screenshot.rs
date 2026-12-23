@@ -40,6 +40,7 @@ pub fn capture(monitor_index: usize, output_dir: &Path) -> Result<PathBuf> {
         noise_suppression: false,
         highlight_clicks: false,
         webcam: false,
+        webcam_position: (1.0, 1.0),
     };
 
     let session = Recorder::start(config)?;

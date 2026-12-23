@@ -30,17 +30,9 @@ use windows::{
     core::Interface,
 };
 
-/// Último fotograma de la cámara: BGRA de arriba abajo.
-#[derive(Clone)]
-pub struct CameraFrame {
-    pub width: u32,
-    pub height: u32,
-    pub bgra: Vec<u8>,
-}
-
 /// Cámara abierta mientras dura la grabación.
 pub struct CameraCapture {
-    frame: Arc<Mutex<Option<CameraFrame>>>,
+    frame: Arc<Mutex<Option<crate::domain::webcam::WebcamFrame>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -65,12 +57,12 @@ impl CameraCapture {
     }
 
     /// Último fotograma recibido.
-    pub fn latest(&self) -> Option<CameraFrame> {
+    pub fn latest(&self) -> Option<crate::domain::webcam::WebcamFrame> {
         self.frame.lock().unwrap().clone()
     }
 
     /// Referencia compartida al último fotograma, para el hilo de captura.
-    pub fn shared(&self) -> Arc<Mutex<Option<CameraFrame>>> {
+    pub fn shared(&self) -> Arc<Mutex<Option<crate::domain::webcam::WebcamFrame>>> {
         self.frame.clone()
     }
 }
@@ -84,7 +76,10 @@ impl Drop for CameraCapture {
     }
 }
 
-fn camera_loop(frame: Arc<Mutex<Option<CameraFrame>>>, stop: Arc<AtomicBool>) {
+fn camera_loop(
+    frame: Arc<Mutex<Option<crate::domain::webcam::WebcamFrame>>>,
+    stop: Arc<AtomicBool>,
+) {
     let (reader, width, height, stride) = match open_camera() {
         Ok(parts) => parts,
         Err(error) => {
@@ -96,7 +91,7 @@ fn camera_loop(frame: Arc<Mutex<Option<CameraFrame>>>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         match read_frame(&reader, width, height, stride, &mut raw) {
             Ok(Some(bgra)) => {
-                *frame.lock().unwrap() = Some(CameraFrame {
+                *frame.lock().unwrap() = Some(crate::domain::webcam::WebcamFrame {
                     width,
                     height,
                     bgra,

@@ -61,6 +61,10 @@ pub trait RecordingBackend: Send + Sync {
     fn error(&self) -> Option<String>;
     fn take_preview(&self) -> Option<PreviewFrame>;
     fn take_screenshot(&self) -> Option<PreviewFrame>;
+    /// Último fotograma de la webcam, si está activa.
+    fn webcam_frame(&self) -> Option<crate::domain::webcam::WebcamFrame>;
+    fn webcam_position(&self) -> crate::domain::webcam::WebcamPosition;
+    fn set_webcam_position(&self, position: crate::domain::webcam::WebcamPosition);
 }
 
 /// Fábrica de grabaciones; la captura de Windows la implementa.

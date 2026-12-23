@@ -332,6 +332,8 @@ pub struct Config {
     pub highlight_clicks: bool,
     /// Superpone la webcam en la esquina inferior derecha.
     pub webcam: bool,
+    /// Posición normalizada del PiP de la webcam (`x,y`).
+    pub webcam_position: String,
 }
 
 impl Default for Config {
@@ -364,6 +366,7 @@ impl Default for Config {
             noise_suppression: false,
             highlight_clicks: false,
             webcam: false,
+            webcam_position: "1,1".to_owned(),
         }
     }
 }
@@ -447,6 +450,7 @@ impl Config {
                 "suprimir_ruido" => config.noise_suppression = value == "1",
                 "resaltar_clics" => config.highlight_clicks = value == "1",
                 "webcam" => config.webcam = value == "1",
+                "webcam_pos" => config.webcam_position = value.to_owned(),
                 _ => {}
             }
         }
@@ -518,6 +522,7 @@ impl Config {
             u8::from(self.highlight_clicks)
         ));
         text.push_str(&format!("webcam={}\n", u8::from(self.webcam)));
+        text.push_str(&format!("webcam_pos={}\n", self.webcam_position));
         text
     }
 }
@@ -565,6 +570,7 @@ mod tests {
             noise_suppression: true,
             highlight_clicks: true,
             webcam: true,
+            webcam_position: "0.25,0.5".to_owned(),
         };
         let loaded = Config::from_text(&config.to_text());
         assert_eq!(loaded.shortcut, config.shortcut);
@@ -594,5 +600,6 @@ mod tests {
         assert!(loaded.noise_suppression);
         assert!(loaded.highlight_clicks);
         assert!(loaded.webcam);
+        assert_eq!(loaded.webcam_position, "0.25,0.5");
     }
 }

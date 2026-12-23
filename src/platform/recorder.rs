@@ -106,6 +106,8 @@ pub struct RecorderConfig {
     pub highlight_clicks: bool,
     /// Superpone la webcam en la esquina inferior derecha.
     pub webcam: bool,
+    /// Posición normalizada del PiP de la webcam.
+    pub webcam_position: (f32, f32),
 }
 
 /// Estado compartido entre la interfaz, el hilo de captura y el de audio.
@@ -152,7 +154,9 @@ pub struct Shared {
     /// Anillos realmente pintados (diagnóstico).
     pub painted_clicks: AtomicU64,
     /// Último fotograma de la webcam, si está activa.
-    pub camera: Option<Arc<Mutex<Option<super::camera::CameraFrame>>>>,
+    pub camera: Option<Arc<Mutex<Option<crate::domain::webcam::WebcamFrame>>>>,
+    /// Posición normalizada del PiP de la webcam.
+    pub webcam_position: Mutex<(f32, f32)>,
 }
 
 impl Shared {
@@ -257,7 +261,8 @@ impl CaptureHandler {
         };
         let frame = camera.lock().unwrap().clone();
         if let Some(frame) = frame {
-            draw_pip(&mut self.flip_buffer, width, height, &frame);
+            let position = *self.shared.webcam_position.lock().unwrap();
+            draw_pip(&mut self.flip_buffer, width, height, &frame, position);
         }
     }
 
@@ -646,6 +651,7 @@ impl Recorder {
             clicks: Mutex::new(Vec::new()),
             painted_clicks: AtomicU64::new(0),
             camera: camera_shared,
+            webcam_position: Mutex::new(config.webcam_position),
         });
 
         diag!(
@@ -959,6 +965,7 @@ impl Recorder {
             noise_suppression: false,
             highlight_clicks: false,
             webcam: false,
+            webcam_position: (1.0, 1.0),
         })
     }
 }
@@ -983,6 +990,7 @@ impl From<&RecordingRequest> for RecorderConfig {
             noise_suppression: request.noise_suppression,
             highlight_clicks: request.highlight_clicks,
             webcam: request.webcam,
+            webcam_position: request.webcam_position,
         }
     }
 }
@@ -1045,6 +1053,20 @@ impl RecordingBackend for Shared {
 
     fn take_screenshot(&self) -> Option<PreviewFrame> {
         self.screenshot.lock().unwrap().take()
+    }
+
+    fn webcam_frame(&self) -> Option<crate::domain::webcam::WebcamFrame> {
+        self.camera
+            .as_ref()
+            .and_then(|camera| camera.lock().unwrap().clone())
+    }
+
+    fn webcam_position(&self) -> crate::domain::webcam::WebcamPosition {
+        *self.webcam_position.lock().unwrap()
+    }
+
+    fn set_webcam_position(&self, position: crate::domain::webcam::WebcamPosition) {
+        *self.webcam_position.lock().unwrap() = position;
     }
 }
 
@@ -1199,7 +1221,13 @@ mod tests {
 
 /// Dibuja la webcam como PiP en la esquina inferior derecha (BGRA de abajo
 /// arriba).
-fn draw_pip(buffer: &mut [u8], width: u32, height: u32, camera: &super::camera::CameraFrame) {
+fn draw_pip(
+    buffer: &mut [u8],
+    width: u32,
+    height: u32,
+    camera: &crate::domain::webcam::WebcamFrame,
+    position: (f32, f32),
+) {
     if camera.width == 0 || camera.height == 0 {
         return;
     }
@@ -1209,8 +1237,8 @@ fn draw_pip(buffer: &mut [u8], width: u32, height: u32, camera: &super::camera::
     let target_w =
         ((target_h as f32 * camera.width as f32 / camera.height as f32) as u32).clamp(8, max_width);
     let target_h = ((target_w as f32 * camera.height as f32 / camera.width as f32) as u32).max(8);
-    let x0 = width.saturating_sub(margin + target_w);
-    let y0 = height.saturating_sub(margin + target_h);
+    let x0 = ((width.saturating_sub(target_w)) as f32 * position.0.clamp(0.0, 1.0)) as u32;
+    let y0 = ((height.saturating_sub(target_h)) as f32 * position.1.clamp(0.0, 1.0)) as u32;
     for ty in 0..target_h {
         for tx in 0..target_w {
             let sx = (tx as u64 * camera.width as u64 / target_w as u64) as u32;
@@ -1262,12 +1290,12 @@ mod pip_tests {
         let width = 100u32;
         let height = 100u32;
         let mut buffer = vec![0u8; (width * height * 4) as usize];
-        let camera = super::super::camera::CameraFrame {
+        let camera = crate::domain::webcam::WebcamFrame {
             width: 8,
             height: 8,
             bgra: [0u8, 0, 255, 255].repeat(64),
         };
-        draw_pip(&mut buffer, width, height, &camera);
+        draw_pip(&mut buffer, width, height, &camera, (1.0, 1.0));
         // Dentro del PiP (esquina inferior derecha de la imagen) hay rojo.
         let (image_x, image_y) = (50usize, 50usize);
         let by = height as usize - 1 - image_y;
@@ -1275,5 +1303,11 @@ mod pip_tests {
         assert!(buffer[index + 2] > 0, "rojo dentro del PiP");
         // La esquina opuesta sigue intacta.
         assert_eq!(buffer[0], 0);
+        // Con la posición arriba a la izquierda, el PiP se dibuja allí.
+        let mut top_left = vec![0u8; (width * height * 4) as usize];
+        draw_pip(&mut top_left, width, height, &camera, (0.0, 0.0));
+        let by = height as usize - 1 - 2;
+        let index = (by * width as usize + 2) * 4;
+        assert!(top_left[index + 2] > 0, "rojo arriba a la izquierda");
     }
 }

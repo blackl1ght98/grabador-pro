@@ -46,7 +46,7 @@ use editor::EditorState;
 mod hud;
 mod preview;
 mod transport;
-use preview::pull_preview;
+use preview::{pull_preview, upload_webcam_preview};
 mod selector;
 mod settings;
 use hud::{HudShared, HudState};
@@ -178,6 +178,10 @@ pub struct App {
     highlight_clicks: bool,
     /// Superpone la webcam en la grabación.
     webcam: bool,
+    /// Posición normalizada del PiP de la webcam.
+    webcam_position: (f32, f32),
+    /// Textura reducida de la webcam para la vista previa.
+    webcam_texture: Option<egui::TextureHandle>,
     /// Archivos temporales de grabaciones interrumpidas.
     recoverable: Vec<PathBuf>,
     /// Último fotograma de la vista previa, para la miniatura del historial.
@@ -398,6 +402,8 @@ impl App {
             noise_suppression: config.noise_suppression,
             highlight_clicks: config.highlight_clicks,
             webcam: config.webcam,
+            webcam_position: parse_webcam_position(&config.webcam_position),
+            webcam_texture: None,
             recoverable: Vec::new(),
             last_preview: None,
             history_textures: std::collections::HashMap::new(),
@@ -429,6 +435,14 @@ impl App {
             app.open_editor(&path);
         }
         app
+    }
+
+    /// Grabación activa, si la hay.
+    fn recording_backend(&self) -> Option<Arc<dyn RecordingBackend>> {
+        match &self.phase {
+            Phase::Recording { session, .. } => Some(session.backend()),
+            _ => None,
+        }
     }
 
     fn save_config(&self) {
@@ -465,6 +479,10 @@ impl App {
             noise_suppression: self.noise_suppression,
             highlight_clicks: self.highlight_clicks,
             webcam: self.webcam,
+            webcam_position: format!(
+                "{:.3},{:.3}",
+                self.webcam_position.0, self.webcam_position.1
+            ),
         };
         self.config_repository.save(&config);
     }
@@ -697,6 +715,7 @@ impl App {
             noise_suppression: self.noise_suppression,
             highlight_clicks: self.highlight_clicks,
             webcam: self.webcam,
+            webcam_position: self.webcam_position,
         };
         match RecordingSession::start(self.engine.as_ref(), request) {
             Ok(session) => {
@@ -1094,6 +1113,11 @@ impl App {
             }
             Phase::Recording { session, started } => {
                 let backend = session.backend();
+                if self.webcam
+                    && let Some(frame) = backend.webcam_frame()
+                {
+                    upload_webcam_preview(&mut self.webcam_texture, ctx, &frame);
+                }
 
                 // Si la captura murió por su cuenta (error o cierre), cerramos
                 // la sesión en vez de dejar la interfaz esperando.
@@ -1625,4 +1649,16 @@ fn shorten_path(path: &Path) -> String {
         .rev()
         .collect();
     format!("…{tail}")
+}
+
+/// Convierte «x,y» en una posición normalizada válida.
+fn parse_webcam_position(text: &str) -> (f32, f32) {
+    let parts: Vec<f32> = text
+        .split(',')
+        .filter_map(|part| part.trim().parse().ok())
+        .collect();
+    match parts.as_slice() {
+        [x, y] => (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)),
+        _ => (1.0, 1.0),
+    }
 }

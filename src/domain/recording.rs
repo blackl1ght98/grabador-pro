@@ -26,6 +26,8 @@ pub struct RecordingRequest {
     pub highlight_clicks: bool,
     /// Superpone la webcam.
     pub webcam: bool,
+    /// Posición normalizada del PiP de la webcam.
+    pub webcam_position: (f32, f32),
 }
 
 /// Miniatura RGBA lista para mostrar en la interfaz.

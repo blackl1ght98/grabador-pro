@@ -306,6 +306,22 @@ impl App {
                             };
                             self.notice = Some((message, Instant::now()));
                         }
+                        ui.add_space(8.0);
+                        for (label, position) in [
+                            ("↖", (0.0_f32, 0.0_f32)),
+                            ("↗", (1.0, 0.0)),
+                            ("↙", (0.0, 1.0)),
+                            ("↘", (1.0, 1.0)),
+                        ] {
+                            let selected = self.webcam_position == position;
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.webcam_position = position;
+                                if let Some(backend) = self.recording_backend() {
+                                    backend.set_webcam_position(position);
+                                }
+                                self.save_config();
+                            }
+                        }
                     });
                 });
                 let camera_list = if self.camera_names.is_empty() {

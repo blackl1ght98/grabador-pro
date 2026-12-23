@@ -402,6 +402,7 @@ fn headless_record(
         microphone_device: None,
         highlight_clicks,
         webcam,
+        webcam_position: (1.0, 1.0),
         noise_suppression: false,
     };
     match platform::recorder::Recorder::start(config) {

@@ -5,3 +5,4 @@ pub mod capture;
 pub mod config;
 pub mod edit;
 pub mod recording;
+pub mod webcam;
