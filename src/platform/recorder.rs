@@ -48,11 +48,17 @@ use crate::{
 use windows_sys::Win32::{
     Foundation::{BOOL, LPARAM, POINT, RECT, TRUE},
     Graphics::Gdi::{
-        ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+        ClientToScreen, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+        ReleaseDC, SetPixelV,
     },
+    System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
-        WindowsAndMessaging::{GetCursorPos, IsIconic, SW_RESTORE, ShowWindow},
+        WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsIconic, RegisterClassW,
+            SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow, WNDCLASSW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        },
     },
 };
 
@@ -160,9 +166,11 @@ pub struct Shared {
     /// Área capturada en coordenadas de pantalla: x, y, ancho, alto.
     pub capture_area: (i32, i32, u32, u32),
     /// Último fotograma sin la webcam, para repintarla al moverla.
-    pub last_frame: Mutex<Option<(Vec<u8>, u32, u32, i64)>>,
+    pub last_frame: Mutex<Option<(Vec<u8>, u32, u32, i64, Instant)>>,
     /// La posición de la webcam cambió y hay que repintar.
     pub webcam_dirty: AtomicBool,
+    /// Último cambio de posición de la webcam.
+    pub webcam_moved_at: Mutex<Option<Instant>>,
 }
 
 impl Shared {
@@ -450,8 +458,13 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             flip_rows(data, width, height, &mut self.flip_buffer);
             self.paint_clicks(width, height);
             if self.shared.camera.is_some() {
-                *self.shared.last_frame.lock().unwrap() =
-                    Some((self.flip_buffer.clone(), width, height, timestamp));
+                *self.shared.last_frame.lock().unwrap() = Some((
+                    self.flip_buffer.clone(),
+                    width,
+                    height,
+                    timestamp,
+                    Instant::now(),
+                ));
             }
             self.paint_webcam(width, height);
             let mut slot = self.shared.encoder.lock().unwrap();
@@ -496,8 +509,13 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 flip_rows(data, width, height, &mut self.flip_buffer);
                 self.paint_clicks(width, height);
                 if self.shared.camera.is_some() {
-                    *self.shared.last_frame.lock().unwrap() =
-                        Some((self.flip_buffer.clone(), width, height, timestamp));
+                    *self.shared.last_frame.lock().unwrap() = Some((
+                        self.flip_buffer.clone(),
+                        width,
+                        height,
+                        timestamp,
+                        Instant::now(),
+                    ));
                 }
                 self.paint_webcam(width, height);
                 let mut slot = self.shared.encoder.lock().unwrap();
@@ -549,6 +567,7 @@ pub struct Recorder {
     watchdog_thread: Option<JoinHandle<()>>,
     click_thread: Option<JoinHandle<()>>,
     webcam_thread: Option<JoinHandle<()>>,
+    _nudge: Option<Nudge>,
     _camera: Option<super::camera::CameraCapture>,
 }
 
@@ -668,6 +687,7 @@ impl Recorder {
             capture_area: (capture_origin.0, capture_origin.1, width, height),
             last_frame: Mutex::new(None),
             webcam_dirty: AtomicBool::new(false),
+            webcam_moved_at: Mutex::new(None),
         });
 
         diag!(
@@ -684,6 +704,7 @@ impl Recorder {
             config.output_path.display()
         );
 
+        let window_capture = window.is_some();
         let capture_thread = {
             let shared = shared.clone();
             let fps = config.fps;
@@ -747,40 +768,57 @@ impl Recorder {
                     .name("grabador-webcam-repintar".into())
                     .spawn(move || {
                         let mut last_ticks = i64::MIN;
-                        let mut repeats = 0i64;
+                        let mut gap = 333_333i64; // 33 ms por defecto (100 ns)
+                        let mut last_sent = i64::MIN;
                         while !shared.stop.load(Ordering::Relaxed) {
                             if shared.webcam_dirty.swap(false, Ordering::Relaxed) {
                                 let sample = shared.last_frame.lock().unwrap().clone();
-                                if let Some((mut buffer, width, height, ticks)) = sample {
+                                if let Some((mut buffer, width, height, ticks, arrived)) = sample {
+                                    // Hueco real entre fotogramas, para repartir
+                                    // el repetido sin adelantar al siguiente.
                                     if ticks != last_ticks {
+                                        if last_ticks != i64::MIN {
+                                            let observed = ticks - last_ticks;
+                                            if observed > 20_000 && observed < 10_000_000 {
+                                                gap = observed;
+                                            }
+                                        }
                                         last_ticks = ticks;
-                                        repeats = 0;
                                     }
-                                    repeats += 1;
-                                    let position = *shared.webcam_position.lock().unwrap();
-                                    let camera = shared
-                                        .camera
-                                        .as_ref()
-                                        .and_then(|camera| camera.lock().unwrap().clone());
-                                    if let Some(camera) = camera {
-                                        draw_pip(&mut buffer, width, height, &camera, position);
-                                        let mut slot = shared.encoder.lock().unwrap();
-                                        if let Some(encoder) = slot.as_mut() {
-                                            let _ = encoder.send_frame_buffer(
-                                                &buffer,
-                                                ticks + repeats * 10_000,
-                                            );
+                                    let elapsed = arrived.elapsed().as_nanos() as i64 / 100;
+                                    let synthetic = (ticks + elapsed).min(ticks + gap * 6 / 10);
+                                    if synthetic > last_sent {
+                                        let position = *shared.webcam_position.lock().unwrap();
+                                        let camera = shared
+                                            .camera
+                                            .as_ref()
+                                            .and_then(|camera| camera.lock().unwrap().clone());
+                                        if let Some(camera) = camera {
+                                            last_sent = synthetic;
+                                            draw_pip(&mut buffer, width, height, &camera, position);
+                                            let mut slot = shared.encoder.lock().unwrap();
+                                            if let Some(encoder) = slot.as_mut() {
+                                                let _ =
+                                                    encoder.send_frame_buffer(&buffer, synthetic);
+                                            }
                                         }
                                     }
                                 }
                             }
-                            thread::sleep(Duration::from_millis(16));
+                            thread::sleep(Duration::from_millis(8));
                         }
                     })
                     .map_err(|error| {
                         anyhow!("No se pudo iniciar el repintado de la webcam: {error}")
                     })?,
             )
+        } else {
+            None
+        };
+
+        // Mientras la webcam se mueve, un píxel parpadeante fuerza fotogramas.
+        let nudge = if camera.is_some() && !window_capture && !config.screenshot_mode {
+            Nudge::start(shared.clone(), shared.capture_area)
         } else {
             None
         };
@@ -838,6 +876,7 @@ impl Recorder {
             click_thread,
             webcam_thread,
             _camera: camera,
+            _nudge: nudge,
         })
     }
 
@@ -1135,6 +1174,7 @@ impl RecordingBackend for Shared {
     fn set_webcam_position(&self, position: crate::domain::webcam::WebcamPosition) {
         *self.webcam_position.lock().unwrap() = position;
         self.webcam_dirty.store(true, Ordering::Relaxed);
+        *self.webcam_moved_at.lock().unwrap() = Some(Instant::now());
     }
     fn capture_area(&self) -> (i32, i32, u32, u32) {
         self.capture_area
@@ -1381,4 +1421,94 @@ mod pip_tests {
         let index = (by * width as usize + 2) * 4;
         assert!(top_left[index + 2] > 0, "rojo arriba a la izquierda");
     }
+}
+
+/// Ventana de 1×1 que alterna un píxel casi invisible mientras la webcam se
+/// mueve. Windows Graphics Capture solo entrega fotogramas cuando la imagen
+/// cambia, así que esto mantiene fluido el PiP al recolocarlo.
+struct Nudge {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Nudge {
+    fn start(shared: Arc<Shared>, area: (i32, i32, u32, u32)) -> Option<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let thread = thread::Builder::new()
+            .name("grabador-parpadeo".into())
+            .spawn(move || unsafe {
+                let instance = GetModuleHandleW(std::ptr::null());
+                let class_name = wide("GrabadorProNudge");
+                let class = WNDCLASSW {
+                    style: 0,
+                    lpfnWndProc: Some(DefWindowProcW),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: instance,
+                    hIcon: std::ptr::null_mut(),
+                    hCursor: std::ptr::null_mut(),
+                    hbrBackground: std::ptr::null_mut(),
+                    lpszMenuName: std::ptr::null(),
+                    lpszClassName: class_name.as_ptr(),
+                };
+                let _ = RegisterClassW(&class);
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                    class_name.as_ptr(),
+                    class_name.as_ptr(),
+                    WS_POPUP,
+                    area.0 + area.2 as i32 - 4,
+                    area.1 + area.3 as i32 - 4,
+                    1,
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                );
+                if hwnd.is_null() {
+                    return;
+                }
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let mut dark = false;
+                while !stop_thread.load(Ordering::Relaxed) {
+                    let moving = shared
+                        .webcam_moved_at
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+                    if moving {
+                        let dc = GetDC(hwnd);
+                        if !dc.is_null() {
+                            // Dos colores casi idénticos: invisible, pero cambia.
+                            let color = if dark { 0x0001_0101 } else { 0x0000_0000 };
+                            SetPixelV(dc, 0, 0, color);
+                            ReleaseDC(hwnd, dc);
+                        }
+                        dark = !dark;
+                    }
+                    thread::sleep(Duration::from_millis(16));
+                }
+                DestroyWindow(hwnd);
+            })
+            .ok()?;
+        Some(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Nudge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
