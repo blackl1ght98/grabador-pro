@@ -538,7 +538,7 @@ pub struct Recorder {
     audio_thread: Option<JoinHandle<()>>,
     watchdog_thread: Option<JoinHandle<()>>,
     click_thread: Option<JoinHandle<()>>,
-    camera: Option<super::camera::CameraCapture>,
+    _camera: Option<super::camera::CameraCapture>,
 }
 
 impl Recorder {
@@ -776,7 +776,7 @@ impl Recorder {
             audio_thread,
             watchdog_thread,
             click_thread,
-            camera,
+            _camera: camera,
         })
     }
 

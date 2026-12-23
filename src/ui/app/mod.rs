@@ -734,6 +734,7 @@ impl App {
                     stop_label: self.shortcut.label(),
                     webcam: std::sync::Mutex::new(None),
                     moved: AtomicBool::new(false),
+                    position: std::sync::Mutex::new(None),
                 }));
                 self.phase = Phase::Recording {
                     session,

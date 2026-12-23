@@ -308,10 +308,10 @@ impl App {
                         }
                         ui.add_space(8.0);
                         for (label, position) in [
-                            ("↖", (0.0_f32, 0.0_f32)),
-                            ("↗", (1.0, 0.0)),
-                            ("↙", (0.0, 1.0)),
-                            ("↘", (1.0, 1.0)),
+                            ("↖", crate::domain::webcam::WEBCAM_TOP_LEFT),
+                            ("↗", crate::domain::webcam::WEBCAM_TOP_RIGHT),
+                            ("↙", crate::domain::webcam::WEBCAM_BOTTOM_LEFT),
+                            ("↘", crate::domain::webcam::WEBCAM_BOTTOM_RIGHT),
                         ] {
                             let selected = self.webcam_position == position;
                             if ui.selectable_label(selected, label).clicked() {

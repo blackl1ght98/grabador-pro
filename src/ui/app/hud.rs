@@ -16,6 +16,8 @@ pub(super) struct HudShared {
     pub(super) webcam: std::sync::Mutex<Option<egui::TextureId>>,
     /// La ventana ya se movió a mano: no se recoloca sola.
     pub(super) moved: AtomicBool,
+    /// Última posición conocida de la ventana (para arrastrarla suave).
+    pub(super) position: std::sync::Mutex<Option<egui::Pos2>>,
 }
 
 pub(super) type HudState = Arc<HudShared>;
@@ -84,8 +86,8 @@ impl App {
                     // Miniatura de la webcam: arrastrarla coloca el PiP grabado.
                     let texture = *hud.webcam.lock().unwrap();
                     if let Some(texture) = texture {
-                        let (cam_rect, cam_response) =
-                            ui.allocate_exact_size(egui::vec2(74.0, 42.0), Sense::click_and_drag());
+                        let (cam_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(74.0, 42.0), Sense::hover());
                         webcam_rect = Some(cam_rect);
                         ui.painter().image(
                             texture,
@@ -98,18 +100,6 @@ impl App {
                             Rounding::same(4.0),
                             Stroke::new(1.0_f32, theme::line()),
                         );
-                        if cam_response.dragged()
-                            && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
-                        {
-                            let area = shared.capture_area();
-                            let screen =
-                                outer.min + cam_rect.center().to_vec2() + cam_response.drag_delta();
-                            let position = (
-                                ((screen.x - area.0 as f32) / area.2.max(1) as f32).clamp(0.0, 1.0),
-                                ((screen.y - area.1 as f32) / area.3.max(1) as f32).clamp(0.0, 1.0),
-                            );
-                            shared.set_webcam_position(position);
-                        }
                         ui.add_space(4.0);
                     }
                     let (dot_rect, _) =
@@ -171,18 +161,36 @@ impl App {
                         hud_keycap(ui, &hud.stop_label);
                     });
                 });
-                // Arrastrar el fondo mueve la ventana del HUD.
+                // Arrastrar el HUD mueve la ventana y, si hay webcam, su PiP.
                 let background =
                     ui.interact(ui.max_rect(), ui.id().with("hud-mover"), Sense::drag());
-                let over_webcam = webcam_rect.is_some_and(|rect| ui.rect_contains_pointer(rect));
-                if background.dragged()
-                    && !over_webcam
-                    && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
-                {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
-                        outer.min + background.drag_delta(),
-                    ));
+                if background.dragged() {
+                    let current = hud.position.lock().unwrap().unwrap_or_else(|| {
+                        ctx.input(|i| {
+                            i.viewport()
+                                .outer_rect
+                                .map(|rect| rect.min)
+                                .unwrap_or_default()
+                        })
+                    });
+                    let next = current + background.drag_delta();
+                    *hud.position.lock().unwrap() = Some(next);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(next));
                     hud.moved.store(true, Ordering::Relaxed);
+                    // Repintado continuo: sin esto el HUD se mueve a tirones.
+                    ctx.request_repaint();
+                    if shared.webcam_frame().is_some() {
+                        let area = shared.capture_area();
+                        let size = ctx
+                            .input(|i| i.viewport().inner_rect.map(|rect| rect.size()))
+                            .unwrap_or(egui::vec2(500.0, 58.0));
+                        let free_x = (area.2 as f32 - size.x).max(1.0);
+                        let free_y = (area.3 as f32 - size.y).max(1.0);
+                        shared.set_webcam_position((
+                            ((next.x - area.0 as f32) / free_x).clamp(0.0, 1.0),
+                            ((next.y - area.1 as f32) / free_y).clamp(0.0, 1.0),
+                        ));
+                    }
                 }
             });
         // El cronómetro cambia cada segundo; con 200 ms sobra.

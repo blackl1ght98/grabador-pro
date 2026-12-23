@@ -14,20 +14,17 @@ use std::{
 use anyhow::{Result, anyhow};
 
 use crate::platform::diagnostics::diag;
-use windows::{
-    Win32::{
-        Media::MediaFoundation::{
-            IMFActivate, IMFAttributes, IMFMediaSource, IMFSample, IMFSourceReader,
-            MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
-            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
-            MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
-            MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
-            MFEnumDeviceSources, MFMediaType_Video, MFStartup, MFVideoFormat_RGB32,
-        },
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree},
+use windows::Win32::{
+    Media::MediaFoundation::{
+        IMFActivate, IMFAttributes, IMFMediaSource, IMFSample, IMFSourceReader,
+        MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
+        MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+        MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
+        MFEnumDeviceSources, MFMediaType_Video, MFStartup, MFVideoFormat_RGB32,
     },
-    core::Interface,
+    System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree},
 };
 
 /// Cámara abierta mientras dura la grabación.
@@ -54,11 +51,6 @@ impl CameraCapture {
             stop,
             thread: Some(thread),
         })
-    }
-
-    /// Último fotograma recibido.
-    pub fn latest(&self) -> Option<crate::domain::webcam::WebcamFrame> {
-        self.frame.lock().unwrap().clone()
     }
 
     /// Referencia compartida al último fotograma, para el hilo de captura.
